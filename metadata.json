@@ -1,0 +1,6 @@
+{
+  "name": "VOX FIELD-01 Studio",
+  "description": "Client-side real-time DSP audio FX workstation with drag-and-drop signal routing, tape splicer, 3D binaural spatializer, modular synth, and Fourier wave lab.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": []
+}
