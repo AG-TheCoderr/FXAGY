@@ -15,7 +15,7 @@ import { BottomTransportDock } from './components/BottomTransportDock';
 import { ExportModal, ExportSourceMode } from './components/ExportModal';
 import { FxRackView } from './components/FxRackView';
 import { AudioHistoryEntry, HistoryPanel } from './components/HistoryPanel';
-import { IOS_SPRING_PILL, IOS_VIEW_TRANSITION } from './utils/iosMotion';
+import { IOS_SPRING_PILL } from './utils/iosMotion';
 import { LabView } from './components/LabView';
 import { MixerView } from './components/MixerView';
 import { ModularView } from './components/ModularView';
@@ -113,16 +113,12 @@ export default function App() {
 
   const [darkMode, setDarkMode] = useState<boolean>(initialSession?.darkMode ?? true);
   const [activeTab, setActiveTab] = useState<StudioTab>(initialSession?.activeTab ?? 'rack');
-  const [tabDirection, setTabDirection] = useState<number>(1);
   const [rightInspectorTab, setRightInspectorTab] = useState<'inspector' | 'history'>('inspector');
   const [mobileSheetTab, setMobileSheetTab] = useState<MobileDrawerTab | null>(null);
 
   const handleSelectTab = useCallback(
     (nextTab: StudioTab) => {
       if (nextTab === activeTab) return;
-      const prevIdx = NAV_TABS.findIndex((t) => t.id === activeTab);
-      const nextIdx = NAV_TABS.findIndex((t) => t.id === nextTab);
-      setTabDirection(nextIdx >= prevIdx ? 1 : -1);
       setMobileSheetTab(null);
       setActiveTab(nextTab);
     },
@@ -1099,12 +1095,7 @@ export default function App() {
                   }`}
                 >
                   {selected && (
-                    <motion.span
-                      layoutId="fxagy-top-tab-pill"
-                      transition={IOS_SPRING_PILL}
-                      className="absolute inset-0 rounded-full hw-key-ink"
-                      aria-hidden="true"
-                    />
+                    <span className="absolute inset-0 rounded-full hw-key-ink" aria-hidden="true" />
                   )}
                   <Icon className="relative z-10 w-3.5 h-3.5" />
                   <span className="relative z-10">{t.label}</span>
@@ -1142,240 +1133,236 @@ export default function App() {
           </div>
         </header>
 
-        {/* Active 3-Pane Workspace with iPhone-Style Fluid Directional View Transition */}
+        {/* Mount the selected workspace immediately; leave inactive panels unmounted. */}
         <div className="studio-scroll-workspace flex-1 min-h-0 flex flex-col order-3 lg:order-2 lg:overflow-hidden">
-          <AnimatePresence mode="wait" initial={false}>
-            <motion.div
-              key={activeTab}
-              initial={{ opacity: 0, x: tabDirection * 14, scale: 0.992 }}
-              animate={{ opacity: 1, x: 0, scale: 1 }}
-              exit={{ opacity: 0, x: tabDirection * -10, scale: 0.995 }}
-              transition={IOS_VIEW_TRANSITION}
-              className="studio-scroll-workspace flex-1 min-h-0 flex flex-col lg:overflow-hidden"
-            >
-              {activeTab === 'rack' && (
-                <FxRackView
-                  chain={fxChain}
-                  selectedFxId={selectedFxId}
-                  dspParams={dspParams}
-                  activePresetId={activePresetId}
-                  isPlaying={isPlaying}
-                  isRecording={isRecording}
-                  detectedFormants={detectedFormants}
-                  spatialSummary={`Az ${spatialParams.azimuthDeg}° · El ${spatialParams.elevationDeg}° · ${spatialParams.distanceM.toFixed(1)}m`}
-                  onSelectFx={setSelectedFxId}
-                  onUpdateParam={handleUpdateDspParam}
-                  onReorderChain={handleReorderChain}
-                  onAddModule={handleAddModule}
-                  onRemoveModule={handleRemoveModule}
-                  onToggleBypass={handleToggleBypass}
-                  onApplyPreset={handleApplyPreset}
-                  onMatchFormants={handleMatchFormants}
-                  onOpenSpatialTab={() => handleSelectTab('spatial')}
-                  onToggleRecord={() => {
-                    void handleToggleRecord('tape');
-                  }}
-                  onUploadFile={(files) => void handleImportMultipleFiles(files, false)}
-                  onSynthVoice={handleSynthVoice}
-                  {...sharedShellProps}
-                />
-              )}
+          <div
+            key={activeTab}
+            role="tabpanel"
+            aria-label={NAV_TABS.find((tab) => tab.id === activeTab)?.label}
+            className="studio-scroll-workspace flex-1 min-h-0 flex flex-col lg:overflow-hidden"
+          >
+            {activeTab === 'rack' && (
+              <FxRackView
+                chain={fxChain}
+                selectedFxId={selectedFxId}
+                dspParams={dspParams}
+                activePresetId={activePresetId}
+                isPlaying={isPlaying}
+                isRecording={isRecording}
+                detectedFormants={detectedFormants}
+                spatialSummary={`Az ${spatialParams.azimuthDeg}° · El ${spatialParams.elevationDeg}° · ${spatialParams.distanceM.toFixed(1)}m`}
+                onSelectFx={setSelectedFxId}
+                onUpdateParam={handleUpdateDspParam}
+                onReorderChain={handleReorderChain}
+                onAddModule={handleAddModule}
+                onRemoveModule={handleRemoveModule}
+                onToggleBypass={handleToggleBypass}
+                onApplyPreset={handleApplyPreset}
+                onMatchFormants={handleMatchFormants}
+                onOpenSpatialTab={() => handleSelectTab('spatial')}
+                onToggleRecord={() => {
+                  void handleToggleRecord('tape');
+                }}
+                onUploadFile={(files) => void handleImportMultipleFiles(files, false)}
+                onSynthVoice={handleSynthVoice}
+                {...sharedShellProps}
+              />
+            )}
 
-              {activeTab === 'mixer' && (
-                <MixerView
-                  project={mixerProject}
-                  mediaPool={mediaPool}
-                  vaultFootprintLabel={computeVaultFootprintMB(
-                    mediaPool,
-                    studioEngine.sourceSamples,
-                    historyEntries.length
-                  )}
-                  hasUnsavedDraft={hasUnsavedDraft}
-                  hasTapeAudio={hasAudio}
-                  isRecording={isRecording}
-                  onUpdateProject={(updater) => {
-                    setMixerProject(updater);
-                    setHasUnsavedDraft(true);
-                  }}
-                  onImportMultipleFiles={handleImportMultipleFiles}
-                  onLoadDemoStems={handleLoadDemoStems}
-                  onAddActiveTapeTrack={() => {
-                    if (!studioEngine.sourceSamples) return;
-                    const asset = createMediaPoolAsset({
-                      name: clipName,
-                      origin: 'Active Tape',
-                      sampleRate,
-                      channels: 1,
-                      left: studioEngine.sourceSamples,
-                    });
-                    addAssetToPoolAndVault(asset);
-                    setMixerProject((prev) => ({
+            {activeTab === 'mixer' && (
+              <MixerView
+                project={mixerProject}
+                mediaPool={mediaPool}
+                vaultFootprintLabel={computeVaultFootprintMB(
+                  mediaPool,
+                  studioEngine.sourceSamples,
+                  historyEntries.length
+                )}
+                hasUnsavedDraft={hasUnsavedDraft}
+                hasTapeAudio={hasAudio}
+                isRecording={isRecording}
+                onUpdateProject={(updater) => {
+                  setMixerProject(updater);
+                  setHasUnsavedDraft(true);
+                }}
+                onImportMultipleFiles={handleImportMultipleFiles}
+                onLoadDemoStems={handleLoadDemoStems}
+                onAddActiveTapeTrack={() => {
+                  if (!studioEngine.sourceSamples) return;
+                  const asset = createMediaPoolAsset({
+                    name: clipName,
+                    origin: 'Active Tape',
+                    sampleRate,
+                    channels: 1,
+                    left: studioEngine.sourceSamples,
+                  });
+                  addAssetToPoolAndVault(asset);
+                  setMixerProject((prev) => ({
+                    ...prev,
+                    tracks: [
+                      ...prev.tracks,
+                      createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, 0)]),
+                    ],
+                  }));
+                  showNotice('Tape added as track');
+                }}
+                onRecordToNewTrack={() => {
+                  void handleToggleRecord('mixer');
+                }}
+                onAddAssetToNewTrack={(asset) => {
+                  setMixerProject((prev) => ({
+                    ...prev,
+                    tracks: [
+                      ...prev.tracks,
+                      createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, 0)]),
+                    ],
+                  }));
+                  setHasUnsavedDraft(true);
+                }}
+                onDeleteAsset={(assetId) => {
+                  setMediaPool((prev) => prev.filter((a) => a.id !== assetId));
+                  setMixerProject((prev) => ({
+                    ...prev,
+                    tracks: prev.tracks.map((t) => ({
+                      ...t,
+                      clips: t.clips.filter((c) => c.assetId !== assetId),
+                    })),
+                  }));
+                  void deleteMediaAssetFromVault(assetId);
+                }}
+                onSendAssetToRack={(asset) => {
+                  installBuffer(asset.mono, asset.sampleRate, asset.name, 'Media Pool', {
+                    setOriginal: true,
+                    historyLabel: `Pool: ${asset.name}`,
+                  });
+                  handleSelectTab('rack');
+                  showNotice(`Loaded ${asset.name} in Rack`);
+                }}
+                onSendTrackToRack={(track: MixerTrack) => {
+                  const assetsMap = new Map(mediaPool.map((a) => [a.id, a]));
+                  const res = renderMixerOffline(mixerProject.tracks, assetsMap, mixerProject.master, {
+                    sampleRate: 48000,
+                    bitDepth: 32,
+                    channels: 1,
+                    limiter: true,
+                    onlyTrackId: track.id,
+                  });
+                  installBuffer(res.left, res.sampleRate, track.name, 'Mixer Track', {
+                    setOriginal: true,
+                    historyLabel: `Track: ${track.name}`,
+                  });
+                  handleSelectTab('rack');
+                  showNotice(`Sent ${track.name} to FX Rack`);
+                }}
+                onOpenExportModal={() => handleOpenExportModal('mixer')}
+                onClearDraft={handleClearVaultDraft}
+                onShowNotice={showNotice}
+                {...sharedShellProps}
+              />
+            )}
+
+            {activeTab === 'splicer' && (
+              <SplicerView
+                hasAudio={hasAudio}
+                sampleRate={sampleRate}
+                regionInRatio={regionInRatio}
+                regionOutRatio={regionOutRatio}
+                snapZeroX={snapZeroX}
+                bufferRevision={bufferRevision}
+                onToggleSnapZeroX={() => setSnapZeroX((v) => !v)}
+                onSetRegion={(inR, outR) => {
+                  setRegionInRatio(inR);
+                  setRegionOutRatio(outR);
+                  studioEngine.regionInRatio = inR;
+                  studioEngine.regionOutRatio = outR;
+                }}
+                onCommitEdit={(nextSamples, label, inR, outR) => {
+                  installBuffer(nextSamples, sampleRate, clipName, 'Splice', {
+                    pushUndo: true,
+                    historyLabel: label,
+                    inR: inR ?? 0,
+                    outR: outR ?? 1,
+                  });
+                }}
+                onPlayRegion={() => {
+                  if (!studioEngine.sourceSamples) return;
+                  studioEngine.ensureContext();
+                  studioEngine.readPlayhead = Math.floor(
+                    regionInRatio * studioEngine.sourceSamples.length
+                  );
+                  studioEngine.isPlaying = true;
+                  setIsPlaying(true);
+                }}
+                onBakeFx={handleBakeFx}
+                {...sharedShellProps}
+              />
+            )}
+
+            {activeTab === 'spatial' && (
+              <SpatialView
+                params={spatialParams}
+                physics={spatialPhysics}
+                beaconActive={beaconActive}
+                onUpdateParam={handleUpdateSpatial}
+                onReset={() => {
+                  setSpatialParams(DEFAULT_SPATIAL_PARAMS);
+                  studioEngine.setSpatialParams(DEFAULT_SPATIAL_PARAMS);
+                  setSpatialPhysics(studioEngine.spatialPhysics);
+                }}
+                onToggleBeacon={() => {
+                  const next = !beaconActive;
+                  setBeaconActive(next);
+                  studioEngine.setSpatialBeacon(next);
+                }}
+                {...sharedShellProps}
+              />
+            )}
+
+            {activeTab === 'modular' && (
+              <ModularView
+                onBounceToTape={(samples, name) => {
+                  installBuffer(normalizeSamples(samples, 0.9), sampleRate, name, 'Modular Synth', {
+                    pushUndo: hasAudio,
+                    setOriginal: !hasAudio,
+                    historyLabel: name,
+                  });
+                  showNotice('Bounced to Tape');
+                }}
+                {...sharedShellProps}
+              />
+            )}
+
+            {activeTab === 'lab' && (
+              <LabView
+                hasAudio={hasAudio}
+                sampleRate={sampleRate}
+                forensicReport={forensicReport}
+                onCommitTape={(samples, name) => {
+                  installBuffer(normalizeSamples(samples, 0.9), sampleRate, name, 'Lab DSP', {
+                    pushUndo: hasAudio,
+                    setOriginal: !hasAudio,
+                    historyLabel: name,
+                  });
+                  showNotice('Loaded to Tape');
+                }}
+                onSyncFormantsToRack={(f1, f2, f3) => {
+                  setDspParams((prev) => {
+                    const next = {
                       ...prev,
-                      tracks: [
-                        ...prev.tracks,
-                        createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, 0)]),
-                      ],
-                    }));
-                    showNotice('Tape added as track');
-                  }}
-                  onRecordToNewTrack={() => {
-                    void handleToggleRecord('mixer');
-                  }}
-                  onAddAssetToNewTrack={(asset) => {
-                    setMixerProject((prev) => ({
-                      ...prev,
-                      tracks: [
-                        ...prev.tracks,
-                        createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, 0)]),
-                      ],
-                    }));
-                    setHasUnsavedDraft(true);
-                  }}
-                  onDeleteAsset={(assetId) => {
-                    setMediaPool((prev) => prev.filter((a) => a.id !== assetId));
-                    setMixerProject((prev) => ({
-                      ...prev,
-                      tracks: prev.tracks.map((t) => ({
-                        ...t,
-                        clips: t.clips.filter((c) => c.assetId !== assetId),
-                      })),
-                    }));
-                    void deleteMediaAssetFromVault(assetId);
-                  }}
-                  onSendAssetToRack={(asset) => {
-                    installBuffer(asset.mono, asset.sampleRate, asset.name, 'Media Pool', {
-                      setOriginal: true,
-                      historyLabel: `Pool: ${asset.name}`,
-                    });
-                    handleSelectTab('rack');
-                    showNotice(`Loaded ${asset.name} in Rack`);
-                  }}
-                  onSendTrackToRack={(track: MixerTrack) => {
-                    const assetsMap = new Map(mediaPool.map((a) => [a.id, a]));
-                    const res = renderMixerOffline(mixerProject.tracks, assetsMap, mixerProject.master, {
-                      sampleRate: 48000,
-                      bitDepth: 32,
-                      channels: 1,
-                      limiter: true,
-                      onlyTrackId: track.id,
-                    });
-                    installBuffer(res.left, res.sampleRate, track.name, 'Mixer Track', {
-                      setOriginal: true,
-                      historyLabel: `Track: ${track.name}`,
-                    });
-                    handleSelectTab('rack');
-                    showNotice(`Sent ${track.name} to FX Rack`);
-                  }}
-                  onOpenExportModal={() => handleOpenExportModal('mixer')}
-                  onClearDraft={handleClearVaultDraft}
-                  onShowNotice={showNotice}
-                  {...sharedShellProps}
-                />
-              )}
-
-              {activeTab === 'splicer' && (
-                <SplicerView
-                  hasAudio={hasAudio}
-                  sampleRate={sampleRate}
-                  regionInRatio={regionInRatio}
-                  regionOutRatio={regionOutRatio}
-                  snapZeroX={snapZeroX}
-                  bufferRevision={bufferRevision}
-                  onToggleSnapZeroX={() => setSnapZeroX((v) => !v)}
-                  onSetRegion={(inR, outR) => {
-                    setRegionInRatio(inR);
-                    setRegionOutRatio(outR);
-                    studioEngine.regionInRatio = inR;
-                    studioEngine.regionOutRatio = outR;
-                  }}
-                  onCommitEdit={(nextSamples, label, inR, outR) => {
-                    installBuffer(nextSamples, sampleRate, clipName, 'Splice', {
-                      pushUndo: true,
-                      historyLabel: label,
-                      inR: inR ?? 0,
-                      outR: outR ?? 1,
-                    });
-                  }}
-                  onPlayRegion={() => {
-                    if (!studioEngine.sourceSamples) return;
-                    studioEngine.ensureContext();
-                    studioEngine.readPlayhead = Math.floor(
-                      regionInRatio * studioEngine.sourceSamples.length
-                    );
-                    studioEngine.isPlaying = true;
-                    setIsPlaying(true);
-                  }}
-                  onBakeFx={handleBakeFx}
-                  {...sharedShellProps}
-                />
-              )}
-
-              {activeTab === 'spatial' && (
-                <SpatialView
-                  params={spatialParams}
-                  physics={spatialPhysics}
-                  beaconActive={beaconActive}
-                  onUpdateParam={handleUpdateSpatial}
-                  onReset={() => {
-                    setSpatialParams(DEFAULT_SPATIAL_PARAMS);
-                    studioEngine.setSpatialParams(DEFAULT_SPATIAL_PARAMS);
-                    setSpatialPhysics(studioEngine.spatialPhysics);
-                  }}
-                  onToggleBeacon={() => {
-                    const next = !beaconActive;
-                    setBeaconActive(next);
-                    studioEngine.setSpatialBeacon(next);
-                  }}
-                  {...sharedShellProps}
-                />
-              )}
-
-              {activeTab === 'modular' && (
-                <ModularView
-                  onBounceToTape={(samples, name) => {
-                    installBuffer(normalizeSamples(samples, 0.9), sampleRate, name, 'Modular Synth', {
-                      pushUndo: hasAudio,
-                      setOriginal: !hasAudio,
-                      historyLabel: name,
-                    });
-                    showNotice('Bounced to Tape');
-                  }}
-                  {...sharedShellProps}
-                />
-              )}
-
-              {activeTab === 'lab' && (
-                <LabView
-                  hasAudio={hasAudio}
-                  sampleRate={sampleRate}
-                  forensicReport={forensicReport}
-                  onCommitTape={(samples, name) => {
-                    installBuffer(normalizeSamples(samples, 0.9), sampleRate, name, 'Lab DSP', {
-                      pushUndo: hasAudio,
-                      setOriginal: !hasAudio,
-                      historyLabel: name,
-                    });
-                    showNotice('Loaded to Tape');
-                  }}
-                  onSyncFormantsToRack={(f1, f2, f3) => {
-                    setDspParams((prev) => {
-                      const next = {
-                        ...prev,
-                        f1Hz: Math.max(250, Math.min(950, f1)),
-                        f2Hz: Math.max(700, Math.min(2600, f2)),
-                        f3Hz: Math.max(1800, Math.min(3800, f3)),
-                      };
-                      studioEngine.setDspParams(next);
-                      return next;
-                    });
-                    setSelectedFxId('formant');
-                    handleSelectTab('rack');
-                  }}
-                  {...sharedShellProps}
-                />
-              )}
-            </motion.div>
-          </AnimatePresence>
+                      f1Hz: Math.max(250, Math.min(950, f1)),
+                      f2Hz: Math.max(700, Math.min(2600, f2)),
+                      f3Hz: Math.max(1800, Math.min(3800, f3)),
+                    };
+                    studioEngine.setDspParams(next);
+                    return next;
+                  });
+                  setSelectedFxId('formant');
+                  handleSelectTab('rack');
+                }}
+                {...sharedShellProps}
+              />
+            )}
+          </div>
         </div>
 
         {/* Bottom Docked Timeline & Transport */}
@@ -1439,9 +1426,7 @@ export default function App() {
                 }`}
               >
                 {selected && (
-                  <motion.span
-                    layoutId="fxagy-mobile-tab-indicator"
-                    transition={IOS_SPRING_PILL}
+                  <span
                     className="absolute top-0.5 w-5 h-[2.5px] rounded-full bg-[var(--studio-ink)]"
                     aria-hidden="true"
                   />
