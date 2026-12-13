@@ -6,9 +6,7 @@
 
 **A real-time, browser-based digital signal processing workstation.**
 
-## [Enter FXAGY](https://ag-thecoderr.github.io/FXAGY/)
-
-Open the live studio in your browser.
+[![Open FXAGY, the live browser audio studio](docs/showcase/open-fxagy.svg)](https://ag-thecoderr.github.io/FXAGY/)
 
 [![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)](https://react.dev/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=for-the-badge&logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
