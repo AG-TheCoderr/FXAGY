@@ -23,13 +23,28 @@ Open the live studio in your browser.
 
 ---
 
+## See FXAGY in action
+
+[![FXAGY Mixer with four demo stems, waveform tracks, and channel controls](docs/showcase/mixer.webp)](https://ag-thecoderr.github.io/FXAGY/)
+
+**Try it:** Open FXAGY, choose **Mixer → Demo Mix**, then press **Play Mix**. No audio upload or microphone needed.
+
+<details>
+<summary>See the FX Rack and a short workspace GIF</summary>
+
+![FXAGY effects rack with a synth clip and modular signal chain](docs/showcase/rack.webp)
+
+![Short GIF switching between the FX Rack and the four-track Mixer](docs/showcase/workspace-tour.gif)
+
+</details>
+
 ## A studio inside your browser
 
 FXAGY brings audio manipulation, synthesis, spatial sound and signal analysis into a single interactive workspace. Import a recording, experiment with a signal chain, explore the physics of sound, and listen to the results without installing a desktop DAW.
 
 Built around client-side digital signal processing, FXAGY is designed for hands-on experimentation with both the creative and mathematical sides of audio.
 
-## Five workspaces. One signal.
+## Six workspaces. One signal.
 
 | Workspace | What you can explore |
 | :--- | :--- |
@@ -38,6 +53,7 @@ Built around client-side digital signal processing, FXAGY is designed for hands-
 | **03 / Spatial 3D** | Explore binaural spatialization and the relationship between sound position and perception. |
 | **04 / Modular** | Experiment with sound synthesis through a modular workspace. |
 | **05 / Lab** | Investigate Fourier waves, frequency content and audio analysis. |
+| **06 / Mixer** | Arrange, balance, and play multiple audio tracks in one timeline. |
 
 ### Beyond the effects rack
 
