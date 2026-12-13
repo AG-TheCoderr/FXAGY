@@ -27,6 +27,8 @@ jobs:
       - name: Configure Pages
         id: pages
         uses: actions/configure-pages@v5
+      - name: Align esbuild with Vite 8
+        run: npm pkg set 'devDependencies.esbuild=^0.28.0'
       - name: Install dependencies
         run: npm install --no-audit --no-fund
       - name: Build FXAGY
