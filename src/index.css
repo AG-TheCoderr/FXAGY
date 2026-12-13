@@ -413,3 +413,41 @@ input[type="range"].studio-fader:active::-webkit-slider-thumb {
   background: var(--studio-border-strong);
   border-radius: 9999px;
 }
+
+
+/* Touch devices use native page scrolling by default, including over canvases.
+   Canvas edit mode deliberately restores the original DSP gestures. */
+@media (pointer: coarse), (hover: none) {
+  html, body {
+    overflow-x: clip;
+    overscroll-behavior-y: auto;
+  }
+  .studio-atmosphere {
+    height: auto;
+    min-height: 100dvh;
+    overflow: visible;
+  }
+  .studio-scroll-workspace {
+    flex: 1 0 auto;
+    overflow: visible;
+    min-height: auto;
+  }
+  .studio-atmosphere main {
+    overflow: visible;
+    min-height: auto;
+  }
+  .studio-touch-toolbar {
+    display: flex;
+  }
+  [data-canvas-touch-mode="scroll"] .touch-canvas {
+    touch-action: pan-y pinch-zoom;
+  }
+  [data-canvas-touch-mode="edit"] .touch-canvas {
+    touch-action: none;
+  }
+}
+@media (max-width: 767px) {
+  .studio-atmosphere {
+    padding-bottom: calc(4rem + env(safe-area-inset-bottom, 0px));
+  }
+}
