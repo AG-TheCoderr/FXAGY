@@ -1,5 +1,20 @@
-import { encodeChannelsToWavBytes } from './analysis';
-import { GRAIN_SIZE, HANN_WINDOW, normalizeSamples } from './bufferOps';
+import {
+  applyTruePeakLimiter,
+  encodeChannelsToWavBytes,
+  measureSamplesDynamics,
+  normalizeStereoChannels,
+  resampleAudioChannel,
+  WavBitDepth,
+} from './analysis';
+import { GRAIN_SIZE, HANN_WINDOW } from './bufferOps';
+import {
+  buildAudioWorkletRecorderSource,
+  DEFAULT_MIC_OPTIONS,
+  MicDeviceOption,
+  MicRecordingOptions,
+  ProcessedTakeResult,
+  processRecordedTake,
+} from './recordingUtils';
 import {
   DEFAULT_ACTIVE_CHAIN,
   DEFAULT_DSP_PARAMS,
@@ -19,6 +34,38 @@ import {
   SpatialParams,
   SpatialPhysicsResult,
 } from './spatialMath';
+
+export interface DecodedAudioAsset {
+  name: string;
+  samples: Float32Array;
+  left: Float32Array;
+  right: Float32Array;
+  sampleRate: number;
+  channels: number;
+  durationSec: number;
+}
+
+export interface ExportWavOptions {
+  sampleRate?: number;
+  bitDepth?: WavBitDepth;
+  channels?: 1 | 2;
+  limiter?: boolean;
+  normalize?: boolean;
+  includeTail?: boolean;
+  regionOnly?: boolean;
+}
+
+export interface RenderedWavResult {
+  blob: Blob;
+  peakDb: string;
+  rmsDb: string;
+  clippedSamples: number;
+  durationSec: number;
+  sampleRate: number;
+  bitDepth: WavBitDepth;
+  channels: 1 | 2;
+  byteLength: number;
+}
 
 interface StageIO {
   input: GainNode;
@@ -72,7 +119,7 @@ export class StudioAudioEngine {
   fxChain: FxRackItem[] = [...DEFAULT_ACTIVE_CHAIN];
 
   // Live modes flags
-  activeTab: 'rack' | 'splicer' | 'spatial' | 'modular' | 'lab' = 'rack';
+  activeTab: 'rack' | 'mixer' | 'splicer' | 'spatial' | 'modular' | 'lab' = 'rack';
   synthRunning = false;
   synthPlan: SynthNodeInstance[] = [];
   synthConnections: SynthConnection[] = [];
@@ -108,6 +155,7 @@ export class StudioAudioEngine {
 
   // Web Audio nodes
   analyser: AnalyserNode | null = null;
+  micAnalyser: AnalyserNode | null = null;
   spatialEarAnalyserL: AnalyserNode | null = null;
   spatialEarAnalyserR: AnalyserNode | null = null;
 
@@ -177,14 +225,34 @@ export class StudioAudioEngine {
   private spatialRoomGain!: GainNode;
   private spatialBeaconGain!: GainNode;
 
-  // Mic recording
+  // Mic recording (isolated from master output to guarantee zero feedback & never mute playback)
   private micStream: MediaStream | null = null;
   private micSource: MediaStreamAudioSourceNode | null = null;
+  private micGainNode: GainNode | null = null;
+  private micWorkletNode: AudioWorkletNode | null = null;
   private micRecNode: ScriptProcessorNode | null = null;
   private silentSink: GainNode | null = null;
-  private recChunks: Float32Array[] = [];
+  private workletLoaded = false;
+  private isStartingRecording = false;
+  private mediaRecorder: MediaRecorder | null = null;
+  private mediaRecBlobs: Blob[] = [];
+  private recChunksL: Float32Array[] = [];
+  private recChunksR: Float32Array[] = [];
+  private recOptions: MicRecordingOptions = { ...DEFAULT_MIC_OPTIONS };
+
+  // Live recording telemetry for zero-rerender canvas & HUD
+  recordingStartedAt = 0;
+  recordingClipped = false;
+  recordingPeakLinear = 0;
+  liveRecPeaks: number[] = [];
 
   onPlaybackEnded?: () => void;
+  onRecordingInterrupted?: (reason: string) => void;
+
+  getActiveAnalyser(): AnalyserNode | null {
+    if (this.isRecording && this.micAnalyser) return this.micAnalyser;
+    return this.analyser;
+  }
 
   ensureContext(): AudioContext {
     if (!this.ctx) {
@@ -719,6 +787,7 @@ export class StudioAudioEngine {
     const srcData = this.sourceSamples;
     const srcLength = srcData.length;
     const sr = this.ctx ? this.ctx.sampleRate : 48000;
+    const srcRateRatio = Math.max(0.25, Math.min(4.0, this.sourceSampleRate / Math.max(8000, sr)));
     const p = this.dspParams;
 
     const pitchActive = this.isModuleActive('pitch');
@@ -727,7 +796,7 @@ export class StudioAudioEngine {
     const dynActive = this.isModuleActive('dynamics');
 
     const baseSemitones = pitchActive ? p.pitchSemitones + p.detuneCents / 100 : 0;
-    const speed = pitchActive ? p.speed : 1.0;
+    const speed = (pitchActive ? p.speed : 1.0) * srcRateRatio;
     const reverse = pitchActive ? p.reverse : false;
     const dir = reverse ? -1 : 1;
 
@@ -780,12 +849,12 @@ export class StudioAudioEngine {
           : 0;
 
       const totalSemitones = baseSemitones + vibSemis + jitterSemis;
-      const pitchRatio = Math.pow(2, totalSemitones / 12);
+      const pitchRatio = Math.pow(2, totalSemitones / 12) * srcRateRatio;
 
       let rawSample = 0;
-      if (!reverse && Math.abs(totalSemitones) < 0.01 && Math.abs(speed - 1.0) < 0.01) {
+      if (!reverse && Math.abs(totalSemitones) < 0.01 && Math.abs((pitchActive ? p.speed : 1.0) - 1.0) < 0.01) {
         rawSample = readSample(this.readPlayhead);
-        this.readPlayhead += 1.0;
+        this.readPlayhead += srcRateRatio;
       } else {
         const phaseA = this.grainPhase;
         const phaseB = (this.grainPhase + 0.5) % 1.0;
@@ -852,115 +921,456 @@ export class StudioAudioEngine {
     }
   }
 
-  async decodeAudioFile(file: File): Promise<{ samples: Float32Array; sampleRate: number; channels: number }> {
+  async decodeAudioFile(file: File): Promise<DecodedAudioAsset> {
     const ctx = this.ensureContext();
     const arrayBuffer = await file.arrayBuffer();
-    const decoded = await ctx.decodeAudioData(arrayBuffer);
-    const ch0 = decoded.getChannelData(0);
-    const ch1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : ch0;
+    const decoded = await ctx.decodeAudioData(arrayBuffer.slice(0));
+    const left = new Float32Array(decoded.getChannelData(0));
+    const right =
+      decoded.numberOfChannels > 1
+        ? new Float32Array(decoded.getChannelData(1))
+        : new Float32Array(left);
     const mono = new Float32Array(decoded.length);
     for (let i = 0; i < decoded.length; i++) {
-      mono[i] = 0.5 * (ch0[i] + ch1[i]);
+      mono[i] = 0.5 * (left[i] + right[i]);
     }
+    const cleanName = file.name.replace(/\.[^/.]+$/, '').slice(0, 36) || 'Audio Clip';
     return {
-      samples: normalizeSamples(mono, 0.9),
+      name: cleanName,
+      samples: mono,
+      left,
+      right,
       sampleRate: decoded.sampleRate,
       channels: decoded.numberOfChannels,
+      durationSec: decoded.length / Math.max(1, decoded.sampleRate),
     };
   }
 
-  async startMicRecording(): Promise<string> {
-    const ctx = this.ensureContext();
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Microphone unavailable');
+  async listAudioInputDevices(): Promise<MicDeviceOption[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) return [];
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const inputs = devices.filter((d) => d.kind === 'audioinput');
+      return inputs.map((d, idx) => ({
+        deviceId: d.deviceId || 'default',
+        label: d.label?.trim() || (d.deviceId === 'default' ? 'System Default Mic' : `Microphone ${idx + 1}`),
+      }));
+    } catch {
+      return [];
     }
-    this.isPlaying = false;
-    this.micStream = await navigator.mediaDevices
-      .getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      })
-      .catch(() => navigator.mediaDevices.getUserMedia({ audio: true }));
-
-    const track = this.micStream.getAudioTracks()[0];
-    const label = track?.label || 'System Mic';
-
-    this.recChunks = [];
-    this.micSource = ctx.createMediaStreamSource(this.micStream);
-    this.micRecNode = ctx.createScriptProcessor(2048, 1, 1);
-    this.silentSink = ctx.createGain();
-    this.silentSink.gain.value = 0.00001;
-    this.silentSink.connect(ctx.destination);
-
-    if (this.analyser) {
-      try { this.analyser.disconnect(ctx.destination); } catch {}
-      this.micSource.connect(this.analyser);
-    }
-    this.micSource.connect(this.micRecNode);
-    this.micRecNode.connect(this.silentSink);
-
-    this.micRecNode.onaudioprocess = (ev) => {
-      if (!this.isRecording) return;
-      this.recChunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
-    };
-
-    this.isRecording = true;
-    return label;
   }
 
-  stopMicRecording(): { samples: Float32Array; sampleRate: number } | null {
-    if (!this.isRecording) return null;
-    this.isRecording = false;
+  setMicInputGainDb(gainDb: number): void {
+    const clamped = Math.max(-12, Math.min(24, gainDb));
+    this.recOptions.inputGainDb = clamped;
+    if (this.micGainNode && this.ctx) {
+      const lin = Math.pow(10, clamped / 20);
+      this.micGainNode.gain.setTargetAtTime(lin, this.ctx.currentTime, 0.015);
+    }
+  }
+
+  private async ensureRecorderWorklet(ctx: AudioContext): Promise<boolean> {
+    if (this.workletLoaded) return true;
+    if (!ctx.audioWorklet || typeof AudioWorkletNode === 'undefined') return false;
+    let url: string | null = null;
+    try {
+      const blob = new Blob([buildAudioWorkletRecorderSource()], { type: 'application/javascript' });
+      url = URL.createObjectURL(blob);
+      await ctx.audioWorklet.addModule(url);
+      this.workletLoaded = true;
+      return true;
+    } catch {
+      return false;
+    } finally {
+      if (url) URL.revokeObjectURL(url);
+    }
+  }
+
+  private teardownMicNodes(): void {
+    try {
+      this.micWorkletNode?.port.postMessage({ type: 'stop' });
+    } catch {}
+    try { this.micWorkletNode?.disconnect(); } catch {}
+    if (this.micWorkletNode) this.micWorkletNode.port.onmessage = null;
 
     try { this.micRecNode?.disconnect(); } catch {}
     if (this.micRecNode) this.micRecNode.onaudioprocess = null;
-    try { this.micSource?.disconnect(); } catch {}
-    try { this.silentSink?.disconnect(); } catch {}
-    this.micStream?.getTracks().forEach((t) => t.stop());
 
+    try { this.micGainNode?.disconnect(); } catch {}
+    try { this.micSource?.disconnect(); } catch {}
+    try { this.micAnalyser?.disconnect(); } catch {}
+    try { this.silentSink?.disconnect(); } catch {}
+
+    if (this.micStream) {
+      this.micStream.getTracks().forEach((t) => {
+        t.onended = null;
+        try { t.stop(); } catch {}
+      });
+    }
+
+    this.micWorkletNode = null;
     this.micRecNode = null;
+    this.micGainNode = null;
     this.micSource = null;
+    this.micAnalyser = null;
     this.silentSink = null;
     this.micStream = null;
+  }
 
-    if (this.analyser && this.ctx) {
-      try { this.analyser.connect(this.ctx.destination); } catch {}
+  async startMicRecording(options?: Partial<MicRecordingOptions>): Promise<{
+    label: string;
+    sampleRate: number;
+    engine: 'worklet' | 'processor';
+  }> {
+    if (this.isRecording || this.isStartingRecording) {
+      throw new Error('Recording already in progress');
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+      const err = new Error('Microphone API unavailable in this browser context');
+      err.name = 'SecurityError';
+      throw err;
     }
 
-    const total = this.recChunks.reduce((acc, c) => acc + c.length, 0);
-    if (total < 1024) return null;
+    this.isStartingRecording = true;
+    const mergedOpts: MicRecordingOptions = { ...DEFAULT_MIC_OPTIONS, ...options };
+    this.recOptions = mergedOpts;
 
-    const merged = new Float32Array(total);
-    let offset = 0;
-    for (const c of this.recChunks) {
-      merged.set(c, offset);
-      offset += c.length;
+    try {
+      const ctx = this.ensureContext();
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      this.isPlaying = false;
+
+      const isVoiceMode = mergedOpts.mode === 'voice';
+      const audioConstraints: MediaTrackConstraints = {
+        echoCancellation: isVoiceMode,
+        noiseSuppression: isVoiceMode,
+        autoGainControl: isVoiceMode,
+        channelCount: { ideal: 2 },
+      };
+      if (mergedOpts.deviceId && mergedOpts.deviceId !== 'default') {
+        audioConstraints.deviceId = { ideal: mergedOpts.deviceId };
+      }
+
+      try {
+        this.micStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+      } catch (firstErr) {
+        const name = (firstErr as { name?: string })?.name;
+        // Retry with minimal constraints if hardware rejects advanced constraints or stale deviceId
+        if (name === 'OverconstrainedError' || name === 'NotFoundError' || name === 'TypeError') {
+          this.micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        } else {
+          throw firstErr;
+        }
+      }
+
+      // CRITICAL: Resume AudioContext again AFTER permission prompt resolves (prevents suspended 0-sample takes on Safari/iOS/Chrome)
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      const track = this.micStream.getAudioTracks()[0];
+      if (!track || track.readyState !== 'live') {
+        this.teardownMicNodes();
+        const err = new Error('Microphone track failed to start');
+        err.name = 'NotReadableError';
+        throw err;
+      }
+
+      const label = track.label || 'System Mic';
+      this.recChunksL = [];
+      this.recChunksR = [];
+      this.mediaRecBlobs = [];
+      this.liveRecPeaks = [];
+      this.recordingClipped = false;
+      this.recordingPeakLinear = 0;
+
+      // Isolated mic signal chain: micSource -> micGain -> micAnalyser & captureNode (NEVER touches master output)
+      this.micSource = ctx.createMediaStreamSource(this.micStream);
+      this.micGainNode = ctx.createGain();
+      this.micGainNode.gain.value = Math.pow(10, Math.max(-12, Math.min(24, mergedOpts.inputGainDb)) / 20);
+
+      this.micAnalyser = ctx.createAnalyser();
+      this.micAnalyser.fftSize = 1024;
+      this.micAnalyser.smoothingTimeConstant = 0.72;
+
+      this.micSource.connect(this.micGainNode);
+      this.micGainNode.connect(this.micAnalyser);
+
+      const pushPcmFrame = (left: Float32Array, right: Float32Array | null) => {
+        if (!this.isRecording) return;
+        this.recChunksL.push(left);
+        if (right) this.recChunksR.push(right);
+
+        let blockPeak = 0;
+        for (let i = 0; i < left.length; i += 4) {
+          const a = Math.abs(left[i]);
+          if (a > blockPeak) blockPeak = a;
+        }
+        this.recordingPeakLinear = blockPeak;
+        if (blockPeak >= 0.985) this.recordingClipped = true;
+        this.liveRecPeaks.push(blockPeak);
+        if (this.liveRecPeaks.length > 600) {
+          this.liveRecPeaks.shift();
+        }
+      };
+
+      // Primary lossless real-time capture: AudioWorkletNode (zero main-thread glitches)
+      let captureEngine: 'worklet' | 'processor' = 'processor';
+      const canUseWorklet = await this.ensureRecorderWorklet(ctx);
+      if (canUseWorklet) {
+        try {
+          this.micWorkletNode = new AudioWorkletNode(ctx, 'fxagy-mic-recorder', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+          });
+          this.micWorkletNode.port.onmessage = (ev: MessageEvent<{ left: Float32Array; right: Float32Array | null }>) => {
+            if (ev.data?.left) {
+              pushPcmFrame(ev.data.left, ev.data.right ?? null);
+            }
+          };
+          this.silentSink = ctx.createGain();
+          this.silentSink.gain.value = 0;
+          this.micGainNode.connect(this.micWorkletNode);
+          this.micWorkletNode.connect(this.silentSink);
+          this.silentSink.connect(ctx.destination);
+          captureEngine = 'worklet';
+        } catch {
+          this.micWorkletNode = null;
+        }
+      }
+
+      // Fallback lossless PCM capture: ScriptProcessorNode (for browsers without AudioWorklet)
+      if (!this.micWorkletNode) {
+        this.micRecNode = ctx.createScriptProcessor(2048, 2, 2);
+        this.silentSink = ctx.createGain();
+        this.silentSink.gain.value = 0;
+        this.micGainNode.connect(this.micRecNode);
+        this.micRecNode.connect(this.silentSink);
+        this.silentSink.connect(ctx.destination);
+        this.micRecNode.onaudioprocess = (ev) => {
+          if (!this.isRecording) return;
+          const inL = new Float32Array(ev.inputBuffer.getChannelData(0));
+          const inR =
+            ev.inputBuffer.numberOfChannels > 1
+              ? new Float32Array(ev.inputBuffer.getChannelData(1))
+              : null;
+          pushPcmFrame(inL, inR);
+        };
+      }
+
+      // Secondary MediaRecorder safety net (decodes cleanly if a Bluetooth/Android WebAudio node delivers silent frames)
+      if (typeof MediaRecorder !== 'undefined') {
+        try {
+          const mimeCandidates = [
+            'audio/webm;codecs=opus',
+            'audio/webm',
+            'audio/mp4',
+            'audio/ogg;codecs=opus',
+          ];
+          const chosenMime = mimeCandidates.find((m) => MediaRecorder.isTypeSupported?.(m));
+          this.mediaRecorder = chosenMime
+            ? new MediaRecorder(this.micStream, { mimeType: chosenMime })
+            : new MediaRecorder(this.micStream);
+          this.mediaRecorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) {
+              this.mediaRecBlobs.push(ev.data);
+            }
+          };
+          this.mediaRecorder.start(250);
+        } catch {
+          this.mediaRecorder = null;
+        }
+      }
+
+      // Handle unexpected hardware mic disconnect cleanly
+      track.onended = () => {
+        if (this.isRecording) {
+          this.isRecording = false;
+          this.teardownMicNodes();
+          this.onRecordingInterrupted?.('Microphone disconnected');
+        }
+      };
+
+      this.recordingStartedAt = performance.now();
+      this.isRecording = true;
+      return { label, sampleRate: ctx.sampleRate, engine: captureEngine };
+    } catch (err) {
+      this.isRecording = false;
+      this.teardownMicNodes();
+      throw err;
+    } finally {
+      this.isStartingRecording = false;
     }
-    return {
-      samples: normalizeSamples(merged, 0.89),
-      sampleRate: this.ctx ? this.ctx.sampleRate : 48000,
-    };
+  }
+
+  cancelMicRecording(): void {
+    this.isRecording = false;
+    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
+      try {
+        this.mediaRecorder.ondataavailable = null;
+        this.mediaRecorder.stop();
+      } catch {}
+    }
+    this.mediaRecorder = null;
+    this.mediaRecBlobs = [];
+    this.recChunksL = [];
+    this.recChunksR = [];
+    this.liveRecPeaks = [];
+    this.recordingPeakLinear = 0;
+    this.recordingClipped = false;
+    this.teardownMicNodes();
+  }
+
+  async stopMicRecording(options?: { autoLevel?: boolean }): Promise<ProcessedTakeResult | null> {
+    if (!this.isRecording) return null;
+
+    // Ask AudioWorklet to flush its final partial buffer before closing
+    if (this.micWorkletNode) {
+      try {
+        this.micWorkletNode.port.postMessage({ type: 'stop' });
+      } catch {}
+      await new Promise((r) => setTimeout(r, 40));
+    }
+
+    this.isRecording = false;
+
+    const sr = this.ctx ? this.ctx.sampleRate : 48000;
+    const chunksL = this.recChunksL;
+    const chunksR = this.recChunksR;
+    const useAutoLevel = options?.autoLevel ?? this.recOptions.autoLevel;
+    const totalPcm = chunksL.reduce((acc, c) => acc + c.length, 0);
+
+    // Fast path: if lossless AudioWorklet/PCM captured valid non-silent signal, finalize immediately!
+    let pcmResult: ProcessedTakeResult | null = null;
+    if (totalPcm >= 512) {
+      pcmResult = processRecordedTake(
+        chunksL,
+        chunksR.length === chunksL.length ? chunksR : null,
+        sr,
+        { autoLevel: useAutoLevel }
+      );
+      if (!pcmResult.isSilent) {
+        const mr = this.mediaRecorder;
+        this.mediaRecorder = null;
+        if (mr && mr.state !== 'inactive') {
+          try {
+            mr.ondataavailable = null;
+            mr.stop();
+          } catch {}
+        }
+        this.recChunksL = [];
+        this.recChunksR = [];
+        this.mediaRecBlobs = [];
+        this.liveRecPeaks = [];
+        this.recordingPeakLinear = 0;
+        this.recordingClipped = false;
+        this.teardownMicNodes();
+        return pcmResult;
+      }
+    }
+
+    // Fallback path: finalize parallel MediaRecorder safety net if PCM came back empty/silent
+    const mr = this.mediaRecorder;
+    this.mediaRecorder = null;
+    if (mr && mr.state !== 'inactive') {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 450);
+        mr.onstop = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        try {
+          mr.stop();
+        } catch {
+          clearTimeout(timer);
+          resolve();
+        }
+      });
+    }
+
+    const blobs = this.mediaRecBlobs;
+    this.recChunksL = [];
+    this.recChunksR = [];
+    this.mediaRecBlobs = [];
+    this.liveRecPeaks = [];
+    this.recordingPeakLinear = 0;
+    this.recordingClipped = false;
+    this.teardownMicNodes();
+
+    if (blobs.length > 0 && this.ctx) {
+      try {
+        const combined = new Blob(blobs, { type: blobs[0].type || 'audio/webm' });
+        const ab = await combined.arrayBuffer();
+        const decoded = await this.ctx.decodeAudioData(ab.slice(0));
+        const left = new Float32Array(decoded.getChannelData(0));
+        const right =
+          decoded.numberOfChannels > 1 ? new Float32Array(decoded.getChannelData(1)) : null;
+        if (left.length >= 256) {
+          return processRecordedTake([left], right ? [right] : null, decoded.sampleRate, {
+            autoLevel: useAutoLevel,
+          });
+        }
+      } catch {
+        // Fallback decode failed; return PCM result if available
+      }
+    }
+
+    if (pcmResult) return pcmResult;
+    if (totalPcm >= 256) {
+      return processRecordedTake(chunksL, chunksR.length === chunksL.length ? chunksR : null, sr, {
+        autoLevel: useAutoLevel,
+      });
+    }
+    return null;
   }
 
   /**
    * Renders the current source buffer through the EXACT active drag-and-drop FX chain
-   * and returns a downloadable 16-bit PCM WAV Blob.
+   * with selectable sample rate, bit depth (16/24/32-bit float), TPDF dithering,
+   * transparent true-peak limiting, and accurate FX tail calculation.
    */
-  async renderOfflineWav(): Promise<Blob> {
+  async renderOfflineWav(options?: ExportWavOptions): Promise<RenderedWavResult> {
     if (!this.sourceSamples) throw new Error('No audio loaded');
     const sr = this.sourceSampleRate;
-    const srcData = this.sourceSamples;
+    const targetSr = options?.sampleRate ?? sr;
+    const bitDepth: WavBitDepth = options?.bitDepth ?? 24;
+    const targetChannels: 1 | 2 = options?.channels ?? 2;
+    const useLimiter = options?.limiter ?? true;
+    const useNormalize = options?.normalize ?? false;
+    const includeTail = options?.includeTail ?? true;
+    const regionOnly = options?.regionOnly ?? false;
+
+    const fullData = this.sourceSamples;
+    const startIdx = regionOnly
+      ? Math.max(0, Math.floor(this.regionInRatio * fullData.length))
+      : 0;
+    const endIdx = regionOnly
+      ? Math.max(startIdx + 64, Math.min(fullData.length, Math.floor(this.regionOutRatio * fullData.length)))
+      : fullData.length;
+    const srcData = regionOnly ? fullData.subarray(startIdx, endIdx) : fullData;
     const p = this.dspParams;
 
     const pitchActive = this.isModuleActive('pitch');
     const formantActive = this.isModuleActive('formant');
     const driveActive = this.isModuleActive('drive');
     const dynActive = this.isModuleActive('dynamics');
+    const spaceActive = this.isModuleActive('space');
 
     const speed = pitchActive ? p.speed : 1.0;
     const reverse = pitchActive ? p.reverse : false;
     const dir = reverse ? -1 : 1;
 
-    const outFrames = Math.max(1024, Math.floor(srcData.length / speed) + Math.floor(sr * 1.0));
+    const hasTailFx =
+      includeTail &&
+      ((spaceActive && (p.reverbPercent > 1 || p.delayPercent > 1)) ||
+        (this.isModuleActive('ringcomb') && p.combMix > 1));
+    const tailSec = hasTailFx ? Math.min(2.4, Math.max(0.6, (p.delayTimeMs / 1000) * 2.5 + (p.reverbPercent / 100) * 1.6)) : 0;
+
+    const outFrames = Math.max(1024, Math.floor(srcData.length / speed) + Math.floor(sr * tailSec));
     const offlineCtx = new OfflineAudioContext(2, outFrames, sr);
     const preBuf = offlineCtx.createBuffer(1, outFrames, sr);
     const preOut = preBuf.getChannelData(0);
@@ -1214,11 +1624,67 @@ export class StudioAudioEngine {
 
     srcNode.start(0);
     const rendered = await offlineCtx.startRendering();
-    const wavBytes = encodeChannelsToWavBytes(
-      [rendered.getChannelData(0), rendered.getChannelData(1)],
-      sr
-    );
-    return new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
+    let chL: Float32Array = new Float32Array(rendered.getChannelData(0));
+    let chR: Float32Array = new Float32Array(rendered.getChannelData(1));
+
+    if (targetSr !== sr) {
+      chL = resampleAudioChannel(chL, sr, targetSr);
+      chR = resampleAudioChannel(chR, sr, targetSr);
+    }
+
+    let outChannels: Float32Array[] =
+      targetChannels === 1
+        ? [
+            (() => {
+              const m = new Float32Array(chL.length);
+              for (let i = 0; i < chL.length; i++) m[i] = 0.5 * (chL[i] + chR[i]);
+              return m;
+            })(),
+          ]
+        : [chL, chR];
+
+    if (useNormalize) {
+      outChannels = normalizeStereoChannels(outChannels, -1.0);
+    }
+    if (useLimiter) {
+      outChannels = applyTruePeakLimiter(outChannels, targetSr, -0.3);
+    }
+
+    // Measure post-master telemetry
+    let clippedSamples = 0;
+    let peakLin = 0;
+    let sumSq = 0;
+    let totalCount = 0;
+    for (const ch of outChannels) {
+      for (let i = 0; i < ch.length; i++) {
+        const a = Math.abs(ch[i]);
+        if (a > peakLin) peakLin = a;
+        if (a >= 0.999) clippedSamples++;
+        sumSq += ch[i] * ch[i];
+      }
+      totalCount += ch.length;
+    }
+    const rmsLin = Math.sqrt(sumSq / Math.max(1, totalCount));
+    const dyn = measureSamplesDynamics(outChannels[0]);
+    const peakDb = peakLin > 1e-5 ? (20 * Math.log10(peakLin)).toFixed(1) : dyn.peakDb;
+    const rmsDb = rmsLin > 1e-5 ? (20 * Math.log10(rmsLin)).toFixed(1) : dyn.rmsDb;
+
+    const wavBytes = encodeChannelsToWavBytes(outChannels, targetSr, {
+      bitDepth,
+      dither: bitDepth !== 32,
+    });
+    const blob = new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
+    return {
+      blob,
+      peakDb,
+      rmsDb,
+      clippedSamples,
+      durationSec: (outChannels[0]?.length ?? 0) / Math.max(1, targetSr),
+      sampleRate: targetSr,
+      bitDepth,
+      channels: targetChannels,
+      byteLength: wavBytes.byteLength,
+    };
   }
 
   private appendOfflineSpatialStage(

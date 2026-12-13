@@ -47,7 +47,7 @@ interface FxRackViewProps extends StudioShellSlotProps {
   onMatchFormants: () => void;
   onOpenSpatialTab: () => void;
   onToggleRecord: () => void;
-  onUploadFile: (file: File) => void;
+  onUploadFile: (files: FileList | File[]) => void;
   onSynthVoice: () => void;
 }
 
@@ -203,7 +203,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
             }
           }
 
-          const analyser = studioEngine.analyser;
+          const analyser = studioEngine.getActiveAnalyser();
           const live = Boolean(analyser && (isPlaying || isRecording));
           if (live && analyser) {
             analyser.getByteFrequencyData(freqData);
@@ -339,11 +339,13 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept="audio/*"
+            multiple
+            accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac,.webm,.opus,.aif,.aiff"
             className="hidden"
             onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) onUploadFile(f);
+              if (e.target.files && e.target.files.length > 0) {
+                onUploadFile(e.target.files);
+              }
               e.target.value = '';
             }}
           />

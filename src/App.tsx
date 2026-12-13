@@ -6,19 +6,27 @@ import {
   Cpu,
   Download,
   Globe,
+  Layers,
   Scissors,
   Sliders,
   Upload,
 } from 'lucide-react';
 import { BottomTransportDock } from './components/BottomTransportDock';
+import { ExportModal, ExportSourceMode } from './components/ExportModal';
 import { FxRackView } from './components/FxRackView';
 import { AudioHistoryEntry, HistoryPanel } from './components/HistoryPanel';
 import { IOS_SPRING_PILL, IOS_VIEW_TRANSITION } from './utils/iosMotion';
 import { LabView } from './components/LabView';
+import { MixerView } from './components/MixerView';
 import { ModularView } from './components/ModularView';
 import { SpatialView } from './components/SpatialView';
 import { SplicerView } from './components/SplicerView';
 import { MobileDrawerTab } from './components/StudioPaneLayout';
+import {
+  FullscreenButton,
+  OfflineIndicator,
+  PWAInstallButton,
+} from './components/PWAControls';
 import {
   computeForensicReport,
   ForensicReport,
@@ -40,12 +48,39 @@ import {
   reorderChain,
   toggleModuleBypass,
 } from './dsp/fxChain';
+import { mixerEngine } from './dsp/mixerEngine';
+import {
+  createClipFromAsset,
+  createDemoMultiTrackAssets,
+  createMediaPoolAsset,
+  createTrack,
+  DEFAULT_MIXER_PROJECT,
+  MediaPoolAsset,
+  MixerProjectState,
+  MixerTrack,
+  renderMixerOffline,
+} from './dsp/mixerMath';
+import {
+  classifyMicError,
+  DEFAULT_MIC_OPTIONS,
+  MicDeviceOption,
+  MicRecordingOptions,
+} from './dsp/recordingUtils';
 import {
   computeBinauralPhysics,
   DEFAULT_SPATIAL_PARAMS,
   SpatialParams,
   SpatialPhysicsResult,
 } from './dsp/spatialMath';
+import {
+  clearStudioVault,
+  computeVaultFootprintMB,
+  deleteMediaAssetFromVault,
+  loadAllMediaAssetsFromVault,
+  loadStudioDraftFromVault,
+  saveMediaAssetToVault,
+  saveStudioDraftToVault,
+} from './utils/audioVault';
 import {
   loadStudioSession,
   saveStudioSession,
@@ -59,6 +94,7 @@ const NAV_TABS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'rack', label: 'FX Rack', shortLabel: 'Rack', icon: Sliders },
+  { id: 'mixer', label: 'Mixer', shortLabel: 'Mix', icon: Layers },
   { id: 'splicer', label: 'Splicer', shortLabel: 'Splice', icon: Scissors },
   { id: 'spatial', label: 'Spatial 3D', shortLabel: '3D', icon: Globe },
   { id: 'modular', label: 'Modular', shortLabel: 'Synth', icon: Cpu },
@@ -102,10 +138,22 @@ export default function App() {
   const [isPlaying, setIsPlaying] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [isLooping, setIsLooping] = useState(true);
-  const [isExporting, setIsExporting] = useState(false);
   const [regionInRatio, setRegionInRatio] = useState(0);
   const [regionOutRatio, setRegionOutRatio] = useState(1);
   const [snapZeroX, setSnapZeroX] = useState<boolean>(initialSession?.snapZeroX ?? true);
+
+  // Multi-Track Mixer, Media Pool, Offline Vault Draft, & Export Modal state
+  const [mediaPool, setMediaPool] = useState<MediaPoolAsset[]>([]);
+  const [mixerProject, setMixerProject] = useState<MixerProjectState>(DEFAULT_MIXER_PROJECT);
+  const [vaultReady, setVaultReady] = useState(false);
+  const [hasUnsavedDraft, setHasUnsavedDraft] = useState(false);
+  const [exportModalOpen, setExportModalOpen] = useState(false);
+  const [exportInitialSource, setExportInitialSource] = useState<ExportSourceMode>('rack');
+  const [micOptions, setMicOptions] = useState<MicRecordingOptions>(DEFAULT_MIC_OPTIONS);
+  const [micDevices, setMicDevices] = useState<MicDeviceOption[]>([]);
+  const [activeMicLabel, setActiveMicLabel] = useState<string>('System Mic');
+  const recordTargetRef = useRef<'tape' | 'mixer'>('tape');
+  const recordStartSecRef = useRef<number>(0);
 
   // Unified Audio Version History (atomic entries + index avoids StrictMode updater desync)
   const originalSamplesRef = useRef<Float32Array | null>(null);
@@ -172,11 +220,15 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Theme class sync (atomic switch prevents CSS transition color desync between panels and controls)
+  // Theme class + PWA status bar theme-color sync
   useEffect(() => {
     const root = document.documentElement;
     root.classList.add('theme-switching');
     root.classList.toggle('dark', darkMode);
+    const themeMeta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (themeMeta) {
+      themeMeta.content = darkMode ? '#000000' : '#f2f2f7';
+    }
     void root.offsetWidth;
     const raf = window.requestAnimationFrame(() => {
       root.classList.remove('theme-switching');
@@ -235,9 +287,12 @@ export default function App() {
   // Sync active tab into audio engine
   useEffect(() => {
     studioEngine.activeTab = activeTab;
-    if (activeTab === 'modular') {
+    if (activeTab === 'modular' || activeTab === 'mixer') {
       studioEngine.isPlaying = false;
       setIsPlaying(false);
+    }
+    if (activeTab !== 'mixer') {
+      mixerEngine.stop(false);
     }
     const phys = studioEngine.syncSpatialParams();
     setSpatialPhysics(phys);
@@ -321,9 +376,112 @@ export default function App() {
         options?.inR ?? 0,
         options?.outR ?? 1
       );
+      setHasUnsavedDraft(true);
     },
     [applyBufferToEngine]
   );
+
+  // Hydrate unsaved in-progress drafts & imported media pool from IndexedDB Vault on launch
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const [assets, draft] = await Promise.all([
+          loadAllMediaAssetsFromVault(),
+          loadStudioDraftFromVault(),
+        ]);
+        if (cancelled) return;
+        if (assets.length > 0) {
+          setMediaPool(assets);
+        }
+        if (draft) {
+          if (draft.mixerProject && Array.isArray(draft.mixerProject.tracks)) {
+            setMixerProject(draft.mixerProject);
+          }
+          if (draft.activeTape && draft.activeTape.samples instanceof Float32Array && draft.activeTape.samples.length > 0) {
+            const t = draft.activeTape;
+            originalSamplesRef.current = t.originalSamples
+              ? new Float32Array(t.originalSamples)
+              : new Float32Array(t.samples);
+            setHistoryState({
+              entries: Array.isArray(t.historyEntries) && t.historyEntries.length > 0
+                ? t.historyEntries
+                : [
+                    {
+                      id: 'restored_0',
+                      label: t.clipName,
+                      timestamp: formatClockTime(draft.savedAt),
+                      durationSec: t.samples.length / Math.max(1, t.sampleRate),
+                      samples: new Float32Array(t.samples),
+                    },
+                  ],
+              index: Math.max(0, t.historyIndex),
+            });
+            applyBufferToEngine(
+              new Float32Array(t.samples),
+              t.sampleRate,
+              t.clipName,
+              'Restored Draft',
+              t.regionInRatio ?? 0,
+              t.regionOutRatio ?? 1
+            );
+          }
+          if (draft.hasUnsavedChanges || draft.activeTape || draft.mixerProject.tracks.length > 0) {
+            setHasUnsavedDraft(true);
+            showNotice('Restored Unsaved Draft');
+          }
+        }
+      } finally {
+        if (!cancelled) setVaultReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [applyBufferToEngine, showNotice]);
+
+  // Continuously persist in-progress intermediate (unsaved) tape, history, & mixer project to IndexedDB
+  useEffect(() => {
+    if (!vaultReady) return;
+    if (!hasAudio && mixerProject.tracks.length === 0 && mediaPool.length === 0) return;
+    setSaveStatus('saving');
+    const timer = window.setTimeout(() => {
+      const tapeSamples = studioEngine.sourceSamples;
+      void saveStudioDraftToVault({
+        hasUnsavedChanges: true,
+        activeTape: tapeSamples
+          ? {
+              clipName,
+              sampleRate,
+              regionInRatio,
+              regionOutRatio,
+              samples: tapeSamples,
+              originalSamples: originalSamplesRef.current,
+              historyEntries: historyState.entries,
+              historyIndex: historyState.index,
+            }
+          : null,
+        mixerProject,
+      }).then((ok) => {
+        if (ok) {
+          setLastSavedTime(formatClockTime(Date.now()));
+        }
+        setSaveStatus('saved');
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    vaultReady,
+    hasAudio,
+    bufferRevision,
+    clipName,
+    sampleRate,
+    regionInRatio,
+    regionOutRatio,
+    historyState,
+    mixerProject,
+    mediaPool.length,
+  ]);
 
   const handleJumpToHistory = useCallback(
     (idx: number) => {
@@ -388,70 +546,297 @@ export default function App() {
     });
   }, []);
 
-  const handleToggleRecord = useCallback(async () => {
-    if (isRecording) {
-      const rec = studioEngine.stopMicRecording();
-      setIsRecording(false);
-      if (rec) {
-        installBuffer(rec.samples, rec.sampleRate, 'Mic Take', 'Microphone', {
-          setOriginal: true,
-          historyLabel: 'Mic Take',
-        });
-      }
-      return;
-    }
-    try {
-      setIsPlaying(false);
-      await studioEngine.startMicRecording();
-      setIsRecording(true);
-    } catch {
-      showNotice('Mic permission blocked');
-    }
-  }, [isRecording, installBuffer, showNotice]);
+  const addAssetToPoolAndVault = useCallback((asset: MediaPoolAsset) => {
+    setMediaPool((prev) => [asset, ...prev.filter((a) => a.id !== asset.id)]);
+    void saveMediaAssetToVault(asset);
+    setHasUnsavedDraft(true);
+  }, []);
 
-  const handleUploadFile = useCallback(
-    async (file: File) => {
-      try {
-        const decoded = await studioEngine.decodeAudioFile(file);
-        const cleanName = file.name.replace(/\.[^/.]+$/, '').slice(0, 28) || 'Audio Clip';
-        installBuffer(decoded.samples, decoded.sampleRate, cleanName, 'File Import', {
-          setOriginal: true,
-          historyLabel: `Import: ${cleanName}`,
+  const handleRefreshMicDevices = useCallback(() => {
+    void studioEngine.listAudioInputDevices().then((list) => {
+      setMicDevices(list);
+    });
+  }, []);
+
+  const handleChangeMicOptions = useCallback((patch: Partial<MicRecordingOptions>) => {
+    setMicOptions((prev) => {
+      const next = { ...prev, ...patch };
+      if (patch.inputGainDb !== undefined) {
+        studioEngine.setMicInputGainDb(patch.inputGainDb);
+      }
+      return next;
+    });
+  }, []);
+
+  // Recover gracefully if hardware mic disconnects mid-recording
+  useEffect(() => {
+    studioEngine.onRecordingInterrupted = (reason: string) => {
+      setIsRecording(false);
+      mixerEngine.stop(false);
+      showNotice(reason);
+    };
+    return () => {
+      studioEngine.onRecordingInterrupted = undefined;
+    };
+  }, [showNotice]);
+
+  const handleCancelRecord = useCallback(() => {
+    studioEngine.cancelMicRecording();
+    mixerEngine.stop(false);
+    setIsRecording(false);
+    recordTargetRef.current = 'tape';
+    showNotice('Recording discarded');
+  }, [showNotice]);
+
+  const handleToggleRecord = useCallback(
+    async (requestedTarget?: 'tape' | 'mixer') => {
+      if (isRecording) {
+        mixerEngine.stop(false);
+        const target = recordTargetRef.current;
+        const startSec = recordStartSecRef.current;
+        setIsRecording(false);
+        const rec = await studioEngine.stopMicRecording({ autoLevel: micOptions.autoLevel });
+        recordTargetRef.current = 'tape';
+
+        if (!rec) {
+          showNotice('Take too short — record at least 0.1s');
+          return;
+        }
+        if (rec.isSilent) {
+          showNotice('No mic signal captured — check mic input or gain');
+          return;
+        }
+
+        const takeName = `Mic Take ${formatClockTime(Date.now())}`;
+        const asset = createMediaPoolAsset({
+          name: takeName,
+          origin: 'Microphone',
+          sampleRate: rec.sampleRate,
+          channels: rec.channels,
+          left: rec.left,
+          right: rec.right,
         });
-      } catch {
-        showNotice('Unsupported audio file');
+        addAssetToPoolAndVault(asset);
+
+        if (target === 'mixer') {
+          setMixerProject((prev) => ({
+            ...prev,
+            tracks: [
+              ...prev.tracks,
+              createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, startSec)]),
+            ],
+          }));
+          showNotice(`Track recorded · ${rec.durationSec.toFixed(1)}s`);
+        } else {
+          installBuffer(rec.mono, rec.sampleRate, takeName, 'Microphone', {
+            setOriginal: true,
+            historyLabel: takeName,
+          });
+          showNotice(`Recorded ${rec.durationSec.toFixed(1)}s · Pk ${rec.peakDb} dB`);
+        }
+        return;
+      }
+
+      const target = requestedTarget ?? (activeTab === 'mixer' ? 'mixer' : 'tape');
+      recordTargetRef.current = target;
+      recordStartSecRef.current = target === 'mixer' ? Math.max(0, mixerEngine.playheadSec) : 0;
+
+      try {
+        setIsPlaying(false);
+        mixerEngine.stop(false);
+        const info = await studioEngine.startMicRecording(micOptions);
+        setActiveMicLabel(info.label);
+        setIsRecording(true);
+        handleRefreshMicDevices();
+
+        // Optional backing track monitoring when overdubbing directly into the Multi-Track Mixer
+        if (
+          target === 'mixer' &&
+          micOptions.monitorBacking &&
+          mixerProject.tracks.length > 0
+        ) {
+          const assetsById = new Map(mediaPool.map((a) => [a.id, a]));
+          mixerEngine.play(
+            recordStartSecRef.current,
+            mixerProject.tracks,
+            assetsById,
+            mixerProject.master,
+            false,
+            0,
+            mixerProject.loopEndSec
+          );
+        }
+      } catch (err) {
+        recordTargetRef.current = 'tape';
+        setIsRecording(false);
+        const classified = classifyMicError(err);
+        if (classified.code === 'overconstrained') {
+          setMicOptions((prev) => ({ ...prev, deviceId: 'default' }));
+        }
+        showNotice(classified.message);
       }
     },
-    [installBuffer, showNotice]
+    [
+      isRecording,
+      activeTab,
+      micOptions,
+      mixerProject,
+      mediaPool,
+      addAssetToPoolAndVault,
+      installBuffer,
+      handleRefreshMicDevices,
+      showNotice,
+    ]
   );
+
+  const handleImportMultipleFiles = useCallback(
+    async (fileInput: FileList | File[], addToMixer: boolean) => {
+      const files = Array.from(fileInput);
+      if (files.length === 0) return;
+
+      const decodedAssets: MediaPoolAsset[] = [];
+      let failedCount = 0;
+
+      for (const file of files) {
+        try {
+          const decoded = await studioEngine.decodeAudioFile(file);
+          const asset = createMediaPoolAsset({
+            name: decoded.name,
+            origin: 'File Import',
+            sampleRate: decoded.sampleRate,
+            channels: decoded.channels,
+            left: decoded.left,
+            right: decoded.right,
+          });
+          decodedAssets.push(asset);
+          void saveMediaAssetToVault(asset);
+        } catch {
+          failedCount++;
+        }
+      }
+
+      if (decodedAssets.length === 0) {
+        showNotice('Unsupported audio file');
+        return;
+      }
+
+      setMediaPool((prev) => [...decodedAssets, ...prev]);
+      setHasUnsavedDraft(true);
+
+      const shouldAddTracks = addToMixer || decodedAssets.length > 1 || activeTab === 'mixer';
+      if (shouldAddTracks) {
+        setMixerProject((prev) => {
+          const addedTracks = decodedAssets.map((asset, idx) =>
+            createTrack(asset.name, prev.tracks.length + idx, [createClipFromAsset(asset, 0)])
+          );
+          return {
+            ...prev,
+            tracks: [...prev.tracks, ...addedTracks],
+          };
+        });
+      }
+
+      // Also load first clip into Active Tape when on non-mixer tab or when tape is empty
+      if (decodedAssets.length === 1 && !addToMixer) {
+        const first = decodedAssets[0];
+        installBuffer(first.mono, first.sampleRate, first.name, 'File Import', {
+          setOriginal: true,
+          historyLabel: `Import: ${first.name}`,
+        });
+      } else if (!hasAudio && decodedAssets.length > 0) {
+        const first = decodedAssets[0];
+        installBuffer(first.mono, first.sampleRate, first.name, 'Multi-File Import', {
+          setOriginal: true,
+          historyLabel: `Import: ${first.name}`,
+        });
+      }
+
+      if (decodedAssets.length > 1 && activeTab !== 'mixer') {
+        handleSelectTab('mixer');
+      }
+
+      showNotice(
+        failedCount > 0
+          ? `Imported ${decodedAssets.length} · ${failedCount} failed`
+          : decodedAssets.length === 1
+          ? `Imported ${decodedAssets[0].name}`
+          : `Imported ${decodedAssets.length} tracks`
+      );
+    },
+    [activeTab, handleSelectTab, hasAudio, installBuffer, showNotice]
+  );
+
+  const handleLoadDemoStems = useCallback(() => {
+    const ctx = studioEngine.ensureContext();
+    const sr = ctx.sampleRate || 48000;
+    const stems = createDemoMultiTrackAssets(sr);
+    stems.forEach((a) => void saveMediaAssetToVault(a));
+    setMediaPool((prev) => [...stems, ...prev]);
+    setMixerProject((prev) => ({
+      ...prev,
+      bpm: 120,
+      loopStartSec: 0,
+      loopEndSec: 4,
+      tracks: [
+        createTrack('Lead Vocal', 0, [createClipFromAsset(stems[0], 0)]),
+        { ...createTrack('Sub Bass', 1, [createClipFromAsset(stems[1], 0)]), gainDb: -2 },
+        { ...createTrack('Studio Drums', 2, [createClipFromAsset(stems[2], 0)]), gainDb: -1.5 },
+        { ...createTrack('Stereo Pad', 3, [createClipFromAsset(stems[3], 0)]), gainDb: -5 },
+      ],
+    }));
+    if (!hasAudio) {
+      installBuffer(stems[0].mono, sr, stems[0].name, 'Demo Stem', {
+        setOriginal: true,
+        historyLabel: 'Lead Vocal Stem',
+      });
+    }
+    setHasUnsavedDraft(true);
+    showNotice('Loaded 4-Stem Demo Mix');
+  }, [hasAudio, installBuffer, showNotice]);
 
   const handleSynthVoice = useCallback(() => {
     const ctx = studioEngine.ensureContext();
     const sr = ctx.sampleRate || 48000;
     const samples = synthesizeVoicePhrase(sr);
+    const asset = createMediaPoolAsset({
+      name: 'Synth Voice',
+      origin: 'Glottal Synth',
+      sampleRate: sr,
+      channels: 1,
+      left: samples,
+    });
+    addAssetToPoolAndVault(asset);
     installBuffer(samples, sr, 'Synth Voice', 'Glottal Synth', {
       setOriginal: true,
       historyLabel: 'Synth Voice',
     });
-  }, [installBuffer]);
+  }, [addAssetToPoolAndVault, installBuffer]);
 
-  const handleExportWav = useCallback(async () => {
-    if (!studioEngine.sourceSamples || isExporting) return;
-    setIsExporting(true);
-    try {
-      const blob = await studioEngine.renderOfflineWav();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `fxagy-${Date.now()}.wav`;
-      a.click();
-      URL.revokeObjectURL(url);
-    } catch {
-      showNotice('Export failed');
-    } finally {
-      setIsExporting(false);
-    }
-  }, [isExporting, showNotice]);
+  const handleOpenExportModal = useCallback(
+    (forcedSource?: ExportSourceMode) => {
+      if (!hasAudio && mixerProject.tracks.length === 0) return;
+      const defaultSrc: ExportSourceMode =
+        forcedSource ??
+        (activeTab === 'mixer' && mixerProject.tracks.length > 0
+          ? 'mixer'
+          : activeTab === 'splicer' && hasAudio
+          ? 'region'
+          : hasAudio
+          ? 'rack'
+          : 'mixer');
+      setExportInitialSource(defaultSrc);
+      setExportModalOpen(true);
+    },
+    [activeTab, hasAudio, mixerProject.tracks.length]
+  );
+
+  const handleClearVaultDraft = useCallback(() => {
+    void clearStudioVault();
+    setMediaPool([]);
+    setMixerProject(DEFAULT_MIXER_PROJECT);
+    setHasUnsavedDraft(false);
+    showNotice('Draft Cleared');
+  }, [showNotice]);
 
   // FX Rack handlers
   const handleUpdateDspParam = useCallback(
@@ -532,9 +917,13 @@ export default function App() {
   const handleBakeFx = useCallback(async () => {
     if (!studioEngine.sourceSamples) return;
     try {
-      const wavBlob = await studioEngine.renderOfflineWav();
+      const rendered = await studioEngine.renderOfflineWav({
+        bitDepth: 32,
+        limiter: true,
+        includeTail: true,
+      });
       const ctx = studioEngine.ensureContext();
-      const decoded = await ctx.decodeAudioData(await wavBlob.arrayBuffer());
+      const decoded = await ctx.decodeAudioData(await rendered.blob.arrayBuffer());
       const c0 = decoded.getChannelData(0);
       const c1 = decoded.numberOfChannels > 1 ? decoded.getChannelData(1) : c0;
       const mono = new Float32Array(decoded.length);
@@ -646,7 +1035,10 @@ export default function App() {
           if (e.dataTransfer.files?.length > 0) {
             e.preventDefault();
             setFileDropActive(false);
-            void handleUploadFile(e.dataTransfer.files[0]);
+            void handleImportMultipleFiles(
+              e.dataTransfer.files,
+              activeTab === 'mixer' || e.dataTransfer.files.length > 1
+            );
           }
         }}
       >
@@ -668,14 +1060,16 @@ export default function App() {
                 className="border-2 border-dashed border-[var(--studio-ink)] rounded-[24px] px-10 py-8 bento-panel flex flex-col items-center gap-2 text-center"
               >
                 <Upload className="w-8 h-8 text-[var(--studio-ink)]" />
-                <div className="font-display text-sm font-semibold">Drop Audio File</div>
+                <div className="font-display text-sm font-semibold">
+                  Drop Audio Files (Multi-Track Ready)
+                </div>
               </motion.div>
             </motion.div>
           )}
         </AnimatePresence>
 
-        {/* Strictly 3-Zone Top Header Bar (Brand: FXAGY | 5 iOS Spring Nav Tabs | 1 Primary CTA: Export WAV) */}
-        <header className="sticky top-0 z-30 h-11 lg:h-12 shrink-0 bento-panel lg:rounded-[18px] border-b lg:border border-[var(--studio-border)] px-3.5 flex items-center justify-between gap-4">
+        {/* Strictly 3-Zone Top Header Bar (Brand: FXAGY | 5 iOS Spring Nav Tabs | Install + Fullscreen + Export WAV) */}
+        <header className="studio-header-safe sticky top-0 z-30 min-h-[2.75rem] lg:h-12 shrink-0 bento-panel lg:rounded-[18px] border-b lg:border border-[var(--studio-border)] px-3.5 flex items-center justify-between gap-2.5 lg:gap-4">
           <div className="flex items-center gap-2 shrink-0">
             <Box className="w-4 h-4 text-[var(--studio-ink)]" />
             <span className="font-display text-sm font-bold tracking-[0.06em] whitespace-nowrap">
@@ -719,7 +1113,7 @@ export default function App() {
             })}
           </nav>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <AnimatePresence mode="wait">
               {notice && (
                 <motion.span
@@ -728,20 +1122,22 @@ export default function App() {
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
                   transition={{ duration: 0.16 }}
-                  className="text-[11px] font-mono text-[var(--studio-ink)] whitespace-nowrap"
+                  className="hidden sm:inline text-[11px] font-mono text-[var(--studio-ink)] whitespace-nowrap"
                 >
                   {notice}
                 </motion.span>
               )}
             </AnimatePresence>
+            <PWAInstallButton />
+            <FullscreenButton />
             <button
               type="button"
-              onClick={handleExportWav}
-              disabled={!hasAudio || isExporting}
-              className="inline-flex items-center gap-1.5 h-8 px-4 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 hw-key-accent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              onClick={() => handleOpenExportModal()}
+              disabled={!hasAudio && mixerProject.tracks.length === 0}
+              className="inline-flex items-center gap-1.5 h-8 px-3.5 sm:px-4 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 hw-key-accent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <Download className="w-3.5 h-3.5" />
-              <span>{isExporting ? 'Rendering' : 'Export WAV'}</span>
+              <span>Export WAV</span>
             </button>
           </div>
         </header>
@@ -776,9 +1172,103 @@ export default function App() {
                   onApplyPreset={handleApplyPreset}
                   onMatchFormants={handleMatchFormants}
                   onOpenSpatialTab={() => handleSelectTab('spatial')}
-                  onToggleRecord={handleToggleRecord}
-                  onUploadFile={handleUploadFile}
+                  onToggleRecord={() => {
+                    void handleToggleRecord('tape');
+                  }}
+                  onUploadFile={(files) => void handleImportMultipleFiles(files, false)}
                   onSynthVoice={handleSynthVoice}
+                  {...sharedShellProps}
+                />
+              )}
+
+              {activeTab === 'mixer' && (
+                <MixerView
+                  project={mixerProject}
+                  mediaPool={mediaPool}
+                  vaultFootprintLabel={computeVaultFootprintMB(
+                    mediaPool,
+                    studioEngine.sourceSamples,
+                    historyEntries.length
+                  )}
+                  hasUnsavedDraft={hasUnsavedDraft}
+                  hasTapeAudio={hasAudio}
+                  isRecording={isRecording}
+                  onUpdateProject={(updater) => {
+                    setMixerProject(updater);
+                    setHasUnsavedDraft(true);
+                  }}
+                  onImportMultipleFiles={handleImportMultipleFiles}
+                  onLoadDemoStems={handleLoadDemoStems}
+                  onAddActiveTapeTrack={() => {
+                    if (!studioEngine.sourceSamples) return;
+                    const asset = createMediaPoolAsset({
+                      name: clipName,
+                      origin: 'Active Tape',
+                      sampleRate,
+                      channels: 1,
+                      left: studioEngine.sourceSamples,
+                    });
+                    addAssetToPoolAndVault(asset);
+                    setMixerProject((prev) => ({
+                      ...prev,
+                      tracks: [
+                        ...prev.tracks,
+                        createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, 0)]),
+                      ],
+                    }));
+                    showNotice('Tape added as track');
+                  }}
+                  onRecordToNewTrack={() => {
+                    void handleToggleRecord('mixer');
+                  }}
+                  onAddAssetToNewTrack={(asset) => {
+                    setMixerProject((prev) => ({
+                      ...prev,
+                      tracks: [
+                        ...prev.tracks,
+                        createTrack(asset.name, prev.tracks.length, [createClipFromAsset(asset, 0)]),
+                      ],
+                    }));
+                    setHasUnsavedDraft(true);
+                  }}
+                  onDeleteAsset={(assetId) => {
+                    setMediaPool((prev) => prev.filter((a) => a.id !== assetId));
+                    setMixerProject((prev) => ({
+                      ...prev,
+                      tracks: prev.tracks.map((t) => ({
+                        ...t,
+                        clips: t.clips.filter((c) => c.assetId !== assetId),
+                      })),
+                    }));
+                    void deleteMediaAssetFromVault(assetId);
+                  }}
+                  onSendAssetToRack={(asset) => {
+                    installBuffer(asset.mono, asset.sampleRate, asset.name, 'Media Pool', {
+                      setOriginal: true,
+                      historyLabel: `Pool: ${asset.name}`,
+                    });
+                    handleSelectTab('rack');
+                    showNotice(`Loaded ${asset.name} in Rack`);
+                  }}
+                  onSendTrackToRack={(track: MixerTrack) => {
+                    const assetsMap = new Map(mediaPool.map((a) => [a.id, a]));
+                    const res = renderMixerOffline(mixerProject.tracks, assetsMap, mixerProject.master, {
+                      sampleRate: 48000,
+                      bitDepth: 32,
+                      channels: 1,
+                      limiter: true,
+                      onlyTrackId: track.id,
+                    });
+                    installBuffer(res.left, res.sampleRate, track.name, 'Mixer Track', {
+                      setOriginal: true,
+                      historyLabel: `Track: ${track.name}`,
+                    });
+                    handleSelectTab('rack');
+                    showNotice(`Sent ${track.name} to FX Rack`);
+                  }}
+                  onOpenExportModal={() => handleOpenExportModal('mixer')}
+                  onClearDraft={handleClearVaultDraft}
+                  onShowNotice={showNotice}
                   {...sharedShellProps}
                 />
               )}
@@ -889,7 +1379,7 @@ export default function App() {
         </div>
 
         {/* Bottom Docked Timeline & Transport */}
-        <div className="order-2 lg:order-3 shrink-0 px-2.5 pt-2.5 lg:p-0">
+        <div className="order-2 lg:order-3 relative z-40 shrink-0 px-2.5 pt-2.5 lg:p-0">
           <BottomTransportDock
             clipName={clipName}
             durationSec={durationSec}
@@ -909,13 +1399,21 @@ export default function App() {
             redoCount={redoCount}
             saveStatus={saveStatus}
             lastSavedTime={lastSavedTime}
+            micOptions={micOptions}
+            micDevices={micDevices}
+            activeMicLabel={activeMicLabel}
+            onChangeMicOptions={handleChangeMicOptions}
+            onRefreshMicDevices={handleRefreshMicDevices}
             onTogglePlay={handleTogglePlay}
             onStop={handleStop}
             onToggleLoop={handleToggleLoop}
-            onToggleRecord={handleToggleRecord}
+            onToggleRecord={() => {
+              void handleToggleRecord();
+            }}
+            onCancelRecord={handleCancelRecord}
             onUndo={handleUndo}
             onRedo={handleRedo}
-            onUploadFile={handleUploadFile}
+            onUploadFile={(files) => void handleImportMultipleFiles(files, false)}
             onSynthVoice={handleSynthVoice}
           />
         </div>
@@ -924,7 +1422,7 @@ export default function App() {
         <nav
           aria-label="Mobile Navigation"
           role="tablist"
-          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 ios-tab-bar grid grid-cols-5 px-1"
+          className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 ios-tab-bar grid grid-cols-6 px-0.5"
         >
           {NAV_TABS.map((t) => {
             const Icon = t.icon;
@@ -944,7 +1442,7 @@ export default function App() {
                   <motion.span
                     layoutId="fxagy-mobile-tab-indicator"
                     transition={IOS_SPRING_PILL}
-                    className="absolute top-0.5 w-6 h-[2.5px] rounded-full bg-[var(--studio-ink)]"
+                    className="absolute top-0.5 w-5 h-[2.5px] rounded-full bg-[var(--studio-ink)]"
                     aria-hidden="true"
                   />
                 )}
@@ -954,6 +1452,22 @@ export default function App() {
             );
           })}
         </nav>
+
+        <ExportModal
+          open={exportModalOpen}
+          initialSource={exportInitialSource}
+          hasTapeAudio={hasAudio}
+          hasMixerTracks={mixerProject.tracks.length > 0}
+          clipName={clipName}
+          defaultSampleRate={sampleRate}
+          mixerTracks={mixerProject.tracks}
+          mixerMaster={mixerProject.master}
+          assetsById={new Map(mediaPool.map((a) => [a.id, a]))}
+          onClose={() => setExportModalOpen(false)}
+          onExportComplete={(msg) => showNotice(msg)}
+        />
+
+        <OfflineIndicator />
       </div>
     </MotionConfig>
   );

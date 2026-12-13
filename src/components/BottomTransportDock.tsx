@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Check,
   Mic,
@@ -6,12 +6,19 @@ import {
   Play,
   Redo2,
   Repeat,
+  SlidersHorizontal,
   Square,
   Undo2,
   Upload,
   Waves,
+  X,
 } from 'lucide-react';
 import { studioEngine } from '../dsp/audioEngine';
+import {
+  formatRecordingClock,
+  MicDeviceOption,
+  MicRecordingOptions,
+} from '../dsp/recordingUtils';
 
 interface BottomTransportDockProps {
   clipName: string;
@@ -32,13 +39,19 @@ interface BottomTransportDockProps {
   redoCount: number;
   saveStatus: 'saved' | 'saving';
   lastSavedTime: string;
+  micOptions: MicRecordingOptions;
+  micDevices: MicDeviceOption[];
+  activeMicLabel: string;
+  onChangeMicOptions: (patch: Partial<MicRecordingOptions>) => void;
+  onRefreshMicDevices: () => void;
   onTogglePlay: () => void;
   onStop: () => void;
   onToggleLoop: () => void;
   onToggleRecord: () => void;
+  onCancelRecord: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onUploadFile: (file: File) => void;
+  onUploadFile: (files: FileList | File[]) => void;
   onSynthVoice: () => void;
 }
 
@@ -63,18 +76,27 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
   redoCount,
   saveStatus,
   lastSavedTime,
+  micOptions,
+  micDevices,
+  activeMicLabel,
+  onChangeMicOptions,
+  onRefreshMicDevices,
   onTogglePlay,
   onStop,
   onToggleLoop,
   onToggleRecord,
+  onCancelRecord,
   onUndo,
   onRedo,
   onUploadFile,
   onSynthVoice,
 }) => {
+  const [micMenuOpen, setMicMenuOpen] = useState(false);
+  const micMenuRef = useRef<HTMLDivElement | null>(null);
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const timeLabelRef = useRef<HTMLSpanElement | null>(null);
+  const clipBadgeRef = useRef<HTMLSpanElement | null>(null);
   const vuRowRefs = useRef<Array<HTMLDivElement | null>>([]);
   const scrubPointerIdRef = useRef<number | null>(null);
   const sizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 1 });
@@ -87,6 +109,25 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
   const drawNowRef = useRef<(() => void) | null>(null);
   const durationRef = useRef(durationSec);
   durationRef.current = durationSec;
+
+  // Close mic setup popover on outside click or Escape
+  useEffect(() => {
+    if (!micMenuOpen) return;
+    const onDown = (e: PointerEvent) => {
+      if (micMenuRef.current && !micMenuRef.current.contains(e.target as Node)) {
+        setMicMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMicMenuOpen(false);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [micMenuOpen]);
 
   // Track canvas container dimensions via ResizeObserver (avoids per-frame layout reflow)
   useEffect(() => {
@@ -125,7 +166,9 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
       const samples = studioEngine.sourceSamples;
       const curPlayhead = studioEngine.readPlayhead;
       const needsCanvasDraw =
-        dirtyRef.current || (samples && samples.length > 0 && curPlayhead !== lastPlayhead);
+        isRecording ||
+        dirtyRef.current ||
+        (samples && samples.length > 0 && curPlayhead !== lastPlayhead);
 
       if (canvas && needsCanvasDraw) {
         dirtyRef.current = false;
@@ -143,7 +186,44 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
               ctx.fillRect(dx, h / 2 - 0.75 * dpr, 1.5 * dpr, 1.5 * dpr);
             }
 
-            if (samples && samples.length > 0) {
+            if (isRecording) {
+              // Live scrolling monochrome recording waveform
+              const peaks = studioEngine.liveRecPeaks;
+              const barSpacing = Math.max(2.5 * dpr, 3 * dpr);
+              const barCount = Math.max(48, Math.floor(w / barSpacing));
+              const bw = Math.max(1.4 * dpr, barSpacing - 1.4 * dpr);
+              const maxBarH = h - 10 * dpr;
+              const startIdx = Math.max(0, peaks.length - barCount);
+              const visibleCount = Math.min(barCount, peaks.length);
+              const rightOffset = barCount - visibleCount;
+
+              for (let b = 0; b < visibleCount; b++) {
+                const pk = peaks[startIdx + b] ?? 0;
+                const x = ((rightOffset + b) / barCount) * w + 1 * dpr;
+                const bh = Math.max(2 * dpr, Math.min(1, pk * 1.15) * maxBarH);
+                const isHot = pk >= 0.96;
+                ctx.fillStyle = isHot ? '#ffffff' : 'rgba(255, 255, 255, 0.85)';
+                ctx.fillRect(x, (h - bh) / 2, bw, bh);
+              }
+
+              // Live recording edge cursor on right
+              ctx.fillStyle = '#ffffff';
+              ctx.fillRect(w - 2 * dpr, 0, 2 * dpr, h);
+
+              if (timeLabelRef.current) {
+                const elapsed =
+                  studioEngine.recordingStartedAt > 0
+                    ? (performance.now() - studioEngine.recordingStartedAt) / 1000
+                    : 0;
+                timeLabelRef.current.textContent = `REC ${formatRecordingClock(elapsed)}`;
+              }
+              if (clipBadgeRef.current) {
+                clipBadgeRef.current.style.opacity = studioEngine.recordingClipped ? '1' : '0';
+              }
+            } else if (samples && samples.length > 0) {
+              if (clipBadgeRef.current) {
+                clipBadgeRef.current.style.opacity = '0';
+              }
               const rx1 = regionInRatio * w;
               const rx2 = regionOutRatio * w;
               if (regionInRatio > 0.002 || regionOutRatio < 0.998) {
@@ -201,6 +281,9 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
                 timeLabelRef.current.textContent = `${curTime.toFixed(2)}s / ${durationRef.current.toFixed(2)}s`;
               }
             } else {
+              if (clipBadgeRef.current) {
+                clipBadgeRef.current.style.opacity = '0';
+              }
               if (timeLabelRef.current) {
                 timeLabelRef.current.textContent = `0.00s / ${durationRef.current.toFixed(2)}s`;
               }
@@ -216,17 +299,18 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
         }
       }
 
-      // Direct DOM VU LED update (zero React state churn)
+      // Direct DOM VU LED update (zero React state churn) using isolated active analyser
       let litRows = 0;
-      if (studioEngine.analyser && (isPlaying || isRecording)) {
-        studioEngine.analyser.getByteTimeDomainData(timeData);
+      const activeAnalyser = studioEngine.getActiveAnalyser();
+      if (activeAnalyser && (isPlaying || isRecording)) {
+        activeAnalyser.getByteTimeDomainData(timeData);
         let sumSq = 0;
         for (let i = 0; i < timeData.length; i++) {
           const s = (timeData[i] - 128) / 128;
           sumSq += s * s;
         }
         const rms = Math.sqrt(sumSq / timeData.length);
-        smoothVu = smoothVu * 0.72 + Math.min(1, rms * 2.5) * 0.28;
+        smoothVu = smoothVu * 0.72 + Math.min(1, rms * 2.8) * 0.28;
         litRows = Math.round(smoothVu * VU_ROWS);
       } else if (smoothVu > 0.01) {
         smoothVu *= 0.82;
@@ -254,7 +338,7 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
     };
 
     drawNowRef.current = drawFrame;
-    rafId = requestAnimationFrame(drawFrame);
+    drawFrame();
     return () => {
       drawNowRef.current = null;
       if (rafId) cancelAnimationFrame(rafId);
@@ -284,7 +368,7 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
             <button
               type="button"
               onClick={onTogglePlay}
-              disabled={!hasAudio}
+              disabled={!hasAudio || isRecording}
               aria-label={isPlaying ? 'Pause' : 'Play'}
               className={`inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-4 sm:px-5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 isPlaying
@@ -300,25 +384,219 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
 
             <button
               type="button"
-              onClick={onStop}
-              disabled={!hasAudio}
-              aria-label="Stop"
+              onClick={isRecording ? onToggleRecord : onStop}
+              disabled={!hasAudio && !isRecording}
+              aria-label={isRecording ? 'Stop & Save Recording' : 'Stop'}
               className="inline-flex items-center justify-center h-11 w-11 rounded-full hw-key text-[var(--studio-ink)] cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed shrink-0"
             >
               <Square className="w-3.5 h-3.5" />
             </button>
 
-            <button
-              type="button"
-              onClick={onToggleRecord}
-              aria-label={isRecording ? 'Stop Recording' : 'Record Mic'}
-              className={`inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
-                isRecording ? 'hw-key-accent' : 'hw-key text-[var(--studio-ink)]'
-              }`}
-            >
-              <Mic className="w-4 h-4" />
-              <span className="hidden sm:inline">{isRecording ? 'Stop' : 'Rec'}</span>
-            </button>
+            {/* Record Button + Mic Settings Popover + Discard */}
+            <div ref={micMenuRef} className="relative flex items-center gap-1">
+              <button
+                type="button"
+                onClick={onToggleRecord}
+                aria-label={isRecording ? 'Stop Recording' : 'Record Mic'}
+                aria-pressed={isRecording}
+                data-testid="transport-rec-btn"
+                className={`inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-3.5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer ${
+                  isRecording ? 'hw-key-accent' : 'hw-key text-[var(--studio-ink)]'
+                }`}
+              >
+                {isRecording ? (
+                  <span className="w-2.5 h-2.5 rounded-full bg-current animate-pulse shrink-0" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">{isRecording ? 'Stop' : 'Rec'}</span>
+              </button>
+
+              {isRecording ? (
+                <button
+                  type="button"
+                  onClick={onCancelRecord}
+                  aria-label="Discard Recording"
+                  title="Discard Take"
+                  data-testid="transport-discard-rec-btn"
+                  className="inline-flex items-center justify-center h-11 w-10 rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !micMenuOpen;
+                    setMicMenuOpen(next);
+                    if (next) onRefreshMicDevices();
+                  }}
+                  aria-label="Mic Setup"
+                  aria-expanded={micMenuOpen}
+                  data-testid="mic-settings-btn"
+                  title="Microphone Input & Gain Setup"
+                  className={`inline-flex items-center justify-center h-11 w-10 rounded-full cursor-pointer shrink-0 ${
+                    micMenuOpen
+                      ? 'hw-key-ink text-[var(--studio-accent-ink)]'
+                      : 'hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)]'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                </button>
+              )}
+
+              {micMenuOpen && (
+                <>
+                  <div
+                    className="fixed inset-0 bg-black/50 backdrop-blur-[2px] z-[65] lg:hidden"
+                    onClick={() => setMicMenuOpen(false)}
+                    aria-hidden="true"
+                  />
+                  <div
+                    role="dialog"
+                    aria-label="Microphone Setup"
+                    data-testid="mic-settings-popover"
+                    className="fixed inset-x-3 top-16 z-[70] lg:absolute lg:inset-x-auto lg:left-0 lg:top-auto lg:bottom-14 lg:w-[300px] lg:z-50 bento-panel rounded-2xl p-3.5 border border-[var(--studio-border-strong)] shadow-2xl space-y-3"
+                  >
+                  <div className="flex items-center justify-between">
+                    <div className="flex items-center gap-1.5">
+                      <Mic className="w-3.5 h-3.5 text-[var(--studio-ink)]" />
+                      <span className="text-xs font-semibold text-[var(--studio-ink)]">
+                        Mic Setup
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setMicMenuOpen(false)}
+                      aria-label="Close Mic Setup"
+                      className="w-6 h-6 rounded-full hw-key flex items-center justify-center text-[var(--studio-muted)] cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+
+                  {/* Input Device Selector */}
+                  <div className="space-y-1">
+                    <label
+                      htmlFor="mic-device-select"
+                      className="block text-[10px] font-medium uppercase tracking-wider text-[var(--studio-muted)]"
+                    >
+                      Input Device
+                    </label>
+                    <select
+                      id="mic-device-select"
+                      value={micOptions.deviceId}
+                      onChange={(e) => onChangeMicOptions({ deviceId: e.target.value })}
+                      className="w-full h-9 px-2.5 rounded-xl bg-[var(--studio-well)] border border-[var(--studio-border)] text-xs text-[var(--studio-ink)] outline-none focus:border-[var(--studio-ink)]"
+                    >
+                      <option value="default">System Default Mic</option>
+                      {micDevices
+                        .filter((d) => d.deviceId !== 'default')
+                        .map((d) => (
+                          <option key={d.deviceId} value={d.deviceId}>
+                            {d.label}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+
+                  {/* Capture Mode: Voice Clean vs Raw Studio */}
+                  <div className="space-y-1">
+                    <span className="block text-[10px] font-medium uppercase tracking-wider text-[var(--studio-muted)]">
+                      Capture Profile
+                    </span>
+                    <div className="grid grid-cols-2 gap-1 p-1 rounded-full hw-recess">
+                      <button
+                        type="button"
+                        onClick={() => onChangeMicOptions({ mode: 'voice' })}
+                        className={`h-7 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                          micOptions.mode === 'voice'
+                            ? 'hw-key-ink text-[var(--studio-accent-ink)]'
+                            : 'text-[var(--studio-muted)]'
+                        }`}
+                      >
+                        Voice Clean
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onChangeMicOptions({ mode: 'studio' })}
+                        className={`h-7 rounded-full text-[11px] font-semibold cursor-pointer transition ${
+                          micOptions.mode === 'studio'
+                            ? 'hw-key-ink text-[var(--studio-accent-ink)]'
+                            : 'text-[var(--studio-muted)]'
+                        }`}
+                      >
+                        Raw Studio
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Input Gain Slider */}
+                  <div className="space-y-1">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="text-[var(--studio-muted)] font-medium">Input Gain</span>
+                      <span className="font-mono text-[var(--studio-ink)] tabular-nums">
+                        {micOptions.inputGainDb > 0
+                          ? `+${micOptions.inputGainDb}`
+                          : micOptions.inputGainDb}{' '}
+                        dB
+                      </span>
+                    </div>
+                    <div className="relative h-7 flex items-center">
+                      <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-1.5 rounded-full bg-[var(--studio-border-strong)] overflow-hidden pointer-events-none">
+                        <div
+                          className="h-full bg-[var(--studio-ink)]"
+                          style={{
+                            width: `${((micOptions.inputGainDb + 12) / 36) * 100}%`,
+                          }}
+                        />
+                      </div>
+                      <input
+                        type="range"
+                        aria-label="Mic Input Gain"
+                        min={-12}
+                        max={24}
+                        step={1}
+                        value={micOptions.inputGainDb}
+                        onChange={(e) => onChangeMicOptions({ inputGainDb: Number(e.target.value) })}
+                        className="studio-fader w-full"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Smart Auto-Level + Mixer Overdub Monitoring */}
+                  <div className="grid grid-cols-2 gap-1.5 pt-1">
+                    <button
+                      type="button"
+                      aria-pressed={micOptions.autoLevel}
+                      onClick={() => onChangeMicOptions({ autoLevel: !micOptions.autoLevel })}
+                      className={`h-8 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer ${
+                        micOptions.autoLevel
+                          ? 'hw-key-ink text-[var(--studio-accent-ink)]'
+                          : 'hw-key text-[var(--studio-muted)]'
+                      }`}
+                    >
+                      Auto-Level
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={micOptions.monitorBacking}
+                      onClick={() =>
+                        onChangeMicOptions({ monitorBacking: !micOptions.monitorBacking })
+                      }
+                      className={`h-8 rounded-full px-2.5 text-[11px] font-semibold cursor-pointer ${
+                        micOptions.monitorBacking
+                          ? 'hw-key-ink text-[var(--studio-accent-ink)]'
+                          : 'hw-key text-[var(--studio-muted)]'
+                      }`}
+                    >
+                      Monitor Mix
+                    </button>
+                  </div>
+                </div>
+                </>
+              )}
+            </div>
 
             <button
               type="button"
@@ -361,13 +639,17 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
 
         {/* Center Master Scrubbable AMOLED Waveform Timeline + Monochrome LED VU */}
         <div className="flex-1 min-w-0 flex items-center gap-2">
-          <div className="relative flex-1 h-12 lg:h-14 rounded-[14px] overflow-hidden oled-well">
+          <div
+            className={`relative flex-1 h-12 lg:h-14 rounded-[14px] overflow-hidden oled-well ${
+              isRecording ? 'ring-1 ring-white/80' : ''
+            }`}
+          >
             <canvas
               ref={waveCanvasRef}
               data-testid="transport-waveform"
               className="w-full h-full block touch-canvas cursor-crosshair"
               onPointerDown={(e) => {
-                if (!hasAudio) return;
+                if (!hasAudio || isRecording) return;
                 scrubPointerIdRef.current = e.pointerId;
                 e.currentTarget.setPointerCapture(e.pointerId);
                 scrub(e.clientX);
@@ -386,12 +668,25 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
                 scrubPointerIdRef.current = null;
               }}
             />
-            <span className="pointer-events-none absolute top-1.5 left-2.5 text-[10px] font-mono text-white/60 truncate max-w-[130px] sm:max-w-[180px]">
-              {clipName}
+            <span className="pointer-events-none absolute top-1.5 left-2.5 text-[10px] font-mono text-white/75 truncate max-w-[160px] sm:max-w-[220px] inline-flex items-center gap-1.5">
+              {isRecording && (
+                <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse shrink-0" />
+              )}
+              <span className="truncate">
+                {isRecording ? `LIVE · ${activeMicLabel || 'Mic'}` : clipName}
+              </span>
+            </span>
+            <span
+              ref={clipBadgeRef}
+              style={{ opacity: 0 }}
+              className="pointer-events-none absolute top-1.5 right-2.5 px-1.5 py-0.5 rounded bg-white text-black text-[9px] font-mono font-bold tracking-wider transition-opacity"
+            >
+              CLIP
             </span>
             <span
               ref={timeLabelRef}
-              className="pointer-events-none absolute bottom-1.5 right-2.5 text-[10px] font-mono tabular-nums text-white/85"
+              data-testid="transport-time-label"
+              className="pointer-events-none absolute bottom-1.5 right-2.5 text-[10px] font-mono tabular-nums text-white/90"
             >
               0.00s / {durationSec.toFixed(2)}s
             </span>
@@ -424,11 +719,13 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*"
+              multiple
+              accept="audio/*,.wav,.mp3,.ogg,.flac,.m4a,.aac,.webm,.opus,.aif,.aiff"
               className="hidden"
               onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) onUploadFile(f);
+                if (e.target.files && e.target.files.length > 0) {
+                  onUploadFile(e.target.files);
+                }
                 e.target.value = '';
               }}
             />

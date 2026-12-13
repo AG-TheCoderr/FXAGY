@@ -31,8 +31,12 @@ jobs:
         run: npm pkg set 'devDependencies.esbuild=^0.28.0'
       - name: Install dependencies
         run: npm install --no-audit --no-fund
-      - name: Build FXAGY
-        run: npm run build -- --base=./
+      - name: Build FXAGY PWA
+        env:
+          VITE_BASE_PATH: ${{ steps.pages.outputs.base_path }}/
+        run: |
+          npm run build
+          touch dist/.nojekyll
       - name: Upload production build
         uses: actions/upload-pages-artifact@v3
         with:

@@ -103,7 +103,28 @@ body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   overflow-x: hidden;
-  overscroll-behavior-y: none;
+  overscroll-behavior: none;
+  touch-action: pan-x pan-y;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-touch-callout: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+button,
+[role="button"],
+[role="tab"],
+a {
+  touch-action: manipulation;
 }
 
 .font-display {
@@ -427,6 +448,10 @@ input[type="range"].studio-fader:active::-webkit-slider-thumb {
 }
 
 @media (max-width: 767px) {
+  .studio-header-safe {
+    padding-top: env(safe-area-inset-top, 0px);
+    height: calc(2.75rem + env(safe-area-inset-top, 0px));
+  }
   .studio-atmosphere {
     padding-bottom: calc(4.25rem + env(safe-area-inset-bottom, 0px));
   }

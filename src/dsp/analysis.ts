@@ -561,13 +561,142 @@ export function computeForensicReport(
   };
 }
 
+export type WavBitDepth = 16 | 24 | 32;
+
+export interface WavEncodeOptions {
+  bitDepth?: WavBitDepth;
+  dither?: boolean;
+}
+
+/**
+ * 4-point Catmull-Rom / Hermite cubic interpolation resampler for clean
+ * sample-rate conversion (44.1kHz <-> 48kHz <-> 96kHz) without aliasing dullness.
+ */
+export function resampleAudioChannel(
+  src: Float32Array,
+  srcRate: number,
+  dstRate: number
+): Float32Array {
+  if (src.length === 0 || srcRate === dstRate || srcRate <= 0 || dstRate <= 0) {
+    return new Float32Array(src);
+  }
+  const ratio = srcRate / dstRate;
+  const outLen = Math.max(1, Math.round(src.length / ratio));
+  const out = new Float32Array(outLen);
+  const last = src.length - 1;
+
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const idx = Math.floor(pos);
+    const t = pos - idx;
+
+    const y0 = src[Math.max(0, idx - 1)];
+    const y1 = src[Math.min(last, idx)];
+    const y2 = src[Math.min(last, idx + 1)];
+    const y3 = src[Math.min(last, idx + 2)];
+
+    const c0 = y1;
+    const c1 = 0.5 * (y2 - y0);
+    const c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+    const c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+
+    out[i] = ((c3 * t + c2) * t + c1) * t + c0;
+  }
+  return out;
+}
+
+/**
+ * Transparent stereo-linked lookahead soft-knee True-Peak brickwall limiter.
+ * Prevents harsh digital clipping while preserving stereo imaging.
+ */
+export function applyTruePeakLimiter(
+  channels: Float32Array[],
+  sampleRate: number,
+  ceilingDb = -0.3
+): Float32Array[] {
+  const numCh = channels.length;
+  const len = channels[0]?.length ?? 0;
+  if (numCh === 0 || len === 0) return channels.map((c) => new Float32Array(c));
+
+  const ceiling = Math.pow(10, ceilingDb / 20);
+  const out = channels.map((c) => new Float32Array(c));
+  const lookahead = Math.max(8, Math.min(256, Math.floor(sampleRate * 0.002)));
+  const releaseCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.06));
+  const attackCoeff = Math.exp(-1 / Math.max(1, sampleRate * 0.0005));
+
+  let gain = 1.0;
+
+  for (let i = 0; i < len; i++) {
+    // Look ahead over a tiny window for smooth pre-attack gain reduction
+    let windowPeak = 0;
+    const end = Math.min(len, i + lookahead);
+    for (let j = i; j < end; j++) {
+      for (let c = 0; c < numCh; c++) {
+        const a = Math.abs(channels[c][j]);
+        if (a > windowPeak) windowPeak = a;
+      }
+    }
+
+    const desiredGain = windowPeak > ceiling ? ceiling / windowPeak : 1.0;
+    if (desiredGain < gain) {
+      gain = desiredGain + attackCoeff * (gain - desiredGain);
+    } else {
+      gain = desiredGain + releaseCoeff * (gain - desiredGain);
+    }
+
+    for (let c = 0; c < numCh; c++) {
+      let v = channels[c][i] * gain;
+      // Hard safety clamp at ceiling so true peaks never breach 0 dBFS
+      if (v > ceiling) v = ceiling;
+      else if (v < -ceiling) v = -ceiling;
+      else if (!Number.isFinite(v)) v = 0;
+      out[c][i] = v;
+    }
+  }
+
+  return out;
+}
+
+/**
+ * Stereo-linked peak normalization preserving L/R balance.
+ */
+export function normalizeStereoChannels(
+  channels: Float32Array[],
+  targetDb = -1.0
+): Float32Array[] {
+  const out = channels.map((c) => new Float32Array(c));
+  let maxPeak = 0;
+  for (let c = 0; c < out.length; c++) {
+    const ch = out[c];
+    for (let i = 0; i < ch.length; i++) {
+      const a = Math.abs(ch[i]);
+      if (a > maxPeak) maxPeak = a;
+    }
+  }
+  if (maxPeak > 1e-5) {
+    const targetLin = Math.pow(10, targetDb / 20);
+    const scale = targetLin / maxPeak;
+    for (let c = 0; c < out.length; c++) {
+      const ch = out[c];
+      for (let i = 0; i < ch.length; i++) {
+        ch[i] *= scale;
+      }
+    }
+  }
+  return out;
+}
+
 export function encodeChannelsToWavBytes(
   channels: Float32Array[],
-  sampleRate: number
+  sampleRate: number,
+  options?: WavEncodeOptions
 ): Uint8Array {
   const numChannels = channels.length;
   const numSamples = channels[0]?.length ?? 0;
-  const bytesPerSample = 2;
+  const bitDepth: WavBitDepth = options?.bitDepth ?? 16;
+  const useDither = options?.dither ?? (bitDepth !== 32);
+  const bytesPerSample = bitDepth / 8;
+  const audioFormat = bitDepth === 32 ? 3 : 1; // 1 = Linear PCM, 3 = IEEE 754 Float
   const blockAlign = numChannels * bytesPerSample;
   const dataByteLength = numSamples * blockAlign;
   const buffer = new ArrayBuffer(44 + dataByteLength);
@@ -584,21 +713,60 @@ export function encodeChannelsToWavBytes(
   writeString(8, 'WAVE');
   writeString(12, 'fmt ');
   view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
+  view.setUint16(20, audioFormat, true);
   view.setUint16(22, numChannels, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * blockAlign, true);
+  view.setUint32(24, Math.round(sampleRate), true);
+  view.setUint32(28, Math.round(sampleRate) * blockAlign, true);
   view.setUint16(32, blockAlign, true);
-  view.setUint16(34, 16, true);
+  view.setUint16(34, bitDepth, true);
   writeString(36, 'data');
   view.setUint32(40, dataByteLength, true);
 
   let offset = 44;
-  for (let i = 0; i < numSamples; i++) {
-    for (let c = 0; c < numChannels; c++) {
-      const sample = Math.max(-1, Math.min(1, channels[c][i]));
-      view.setInt16(offset, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
-      offset += 2;
+  // Deterministic lightweight LCG for clean TPDF dithering without noisy bias
+  let rng = 0x12345678;
+  const nextRand = () => {
+    rng = (Math.imul(1664525, rng) + 1013904223) >>> 0;
+    return rng / 0xffffffff;
+  };
+
+  if (bitDepth === 32) {
+    for (let i = 0; i < numSamples; i++) {
+      for (let c = 0; c < numChannels; c++) {
+        const s = channels[c][i];
+        view.setFloat32(offset, Number.isFinite(s) ? s : 0, true);
+        offset += 4;
+      }
+    }
+  } else if (bitDepth === 24) {
+    const scale = 8388607; // 2^23 - 1
+    for (let i = 0; i < numSamples; i++) {
+      for (let c = 0; c < numChannels; c++) {
+        let s = channels[c][i];
+        if (!Number.isFinite(s)) s = 0;
+        const dither = useDither ? (nextRand() - nextRand()) / scale : 0;
+        const clamped = Math.max(-1, Math.min(1, s + dither));
+        let intVal = Math.round(clamped * scale);
+        if (intVal > 8388607) intVal = 8388607;
+        if (intVal < -8388608) intVal = -8388608;
+        view.setUint8(offset, intVal & 0xff);
+        view.setUint8(offset + 1, (intVal >> 8) & 0xff);
+        view.setUint8(offset + 2, (intVal >> 16) & 0xff);
+        offset += 3;
+      }
+    }
+  } else {
+    const scale = 32767; // 2^15 - 1
+    for (let i = 0; i < numSamples; i++) {
+      for (let c = 0; c < numChannels; c++) {
+        let s = channels[c][i];
+        if (!Number.isFinite(s)) s = 0;
+        const dither = useDither ? (nextRand() - nextRand()) / scale : 0;
+        const clamped = Math.max(-1, Math.min(1, s + dither));
+        const intVal = Math.max(-32768, Math.min(32767, Math.round(clamped * scale)));
+        view.setInt16(offset, intVal, true);
+        offset += 2;
+      }
     }
   }
   return new Uint8Array(buffer);

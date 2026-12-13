@@ -10,7 +10,7 @@ import { DEFAULT_SPATIAL_PARAMS, SpatialParams } from '../dsp/spatialMath';
 
 export const STUDIO_SESSION_KEY = 'vox_field_01_session_v1';
 
-export type StudioTab = 'rack' | 'splicer' | 'spatial' | 'modular' | 'lab';
+export type StudioTab = 'rack' | 'mixer' | 'splicer' | 'spatial' | 'modular' | 'lab';
 
 export interface PersistedStudioSession {
   version: 1;
@@ -25,7 +25,7 @@ export interface PersistedStudioSession {
   snapZeroX: boolean;
 }
 
-const VALID_TABS = new Set<StudioTab>(['rack', 'splicer', 'spatial', 'modular', 'lab']);
+const VALID_TABS = new Set<StudioTab>(['rack', 'mixer', 'splicer', 'spatial', 'modular', 'lab']);
 const VALID_FX_IDS = new Set<string>(Object.keys(FX_MODULE_CATALOG));
 
 export function serializeStudioSession(session: PersistedStudioSession): string {
