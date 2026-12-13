@@ -1139,7 +1139,7 @@ export default function App() {
             key={activeTab}
             role="tabpanel"
             aria-label={NAV_TABS.find((tab) => tab.id === activeTab)?.label}
-            className="studio-scroll-workspace flex-1 min-h-0 flex flex-col lg:overflow-hidden"
+            className="studio-scroll-workspace studio-workspace-enter flex-1 min-h-0 flex flex-col lg:overflow-hidden"
           >
             {activeTab === 'rack' && (
               <FxRackView
