@@ -74,6 +74,7 @@ function formatClockTime(ts: number): string {
 export default function App() {
   const initialSession = useMemo(() => loadStudioSession(), []);
 
+  const [canvasTouchMode, setCanvasTouchMode] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(initialSession?.darkMode ?? true);
   const [activeTab, setActiveTab] = useState<StudioTab>(initialSession?.activeTab ?? 'rack');
   const [tabDirection, setTabDirection] = useState<number>(1);
@@ -626,6 +627,13 @@ export default function App() {
     <MotionConfig reducedMotion="user">
       <div
         className="min-h-screen lg:h-screen lg:overflow-hidden studio-atmosphere text-[var(--studio-ink)] flex flex-col lg:p-2.5 lg:gap-2.5 pb-16 lg:pb-2.5"
+        data-canvas-touch-mode={canvasTouchMode ? 'edit' : 'scroll'}
+        onPointerDownCapture={(e) => {
+          if (e.pointerType === 'touch' && !canvasTouchMode && e.target instanceof Element && e.target.closest('.touch-canvas')) e.stopPropagation();
+        }}
+        onPointerMoveCapture={(e) => {
+          if (e.pointerType === 'touch' && !canvasTouchMode && e.target instanceof Element && e.target.closest('.touch-canvas')) e.stopPropagation();
+        }}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) {
             e.preventDefault();
@@ -739,8 +747,20 @@ export default function App() {
           </div>
         </header>
 
+        <div className="studio-touch-toolbar order-1 hidden items-center justify-between gap-2 px-3 py-1.5 bento-panel text-xs">
+          <span className="text-[var(--studio-muted)]">{canvasTouchMode ? 'Drag on canvases to edit' : 'Swipe anywhere to scroll'}</span>
+          <button
+            type="button"
+            aria-pressed={canvasTouchMode}
+            onClick={() => setCanvasTouchMode((value) => !value)}
+            className="hw-key rounded-full px-3 min-h-[36px] shrink-0 font-semibold"
+          >
+            {canvasTouchMode ? 'Enable scrolling' : 'Edit canvases'}
+          </button>
+        </div>
+
         {/* Active 3-Pane Workspace with iPhone-Style Fluid Directional View Transition */}
-        <div className="flex-1 min-h-0 flex flex-col order-3 lg:order-2 lg:overflow-hidden">
+        <div className="studio-scroll-workspace flex-1 min-h-0 flex flex-col order-3 lg:order-2 lg:overflow-hidden">
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
               key={activeTab}
@@ -748,7 +768,7 @@ export default function App() {
               animate={{ opacity: 1, x: 0, scale: 1 }}
               exit={{ opacity: 0, x: tabDirection * -10, scale: 0.995 }}
               transition={IOS_VIEW_TRANSITION}
-              className="flex-1 min-h-0 flex flex-col lg:overflow-hidden will-change-transform"
+              className="studio-scroll-workspace flex-1 min-h-0 flex flex-col lg:overflow-hidden will-change-transform"
             >
               {activeTab === 'rack' && (
                 <FxRackView
