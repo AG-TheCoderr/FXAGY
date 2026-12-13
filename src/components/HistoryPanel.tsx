@@ -41,7 +41,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           type="button"
           disabled={!canUndo}
           onClick={onUndo}
-          className="inline-flex items-center justify-center gap-1 h-8 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] disabled:opacity-35 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1 h-10 lg:h-8 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] disabled:opacity-35 cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" />
           <span>Undo</span>
@@ -50,7 +50,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           type="button"
           disabled={!canRedo}
           onClick={onRedo}
-          className="inline-flex items-center justify-center gap-1 h-8 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] disabled:opacity-35 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1 h-10 lg:h-8 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] disabled:opacity-35 cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
           <span>Redo</span>
@@ -59,7 +59,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
           type="button"
           disabled={!hasOriginal}
           onClick={onRevertOriginal}
-          className="inline-flex items-center justify-center gap-1 h-8 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] disabled:opacity-35 cursor-pointer"
+          className="inline-flex items-center justify-center gap-1 h-10 lg:h-8 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] disabled:opacity-35 cursor-pointer"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Revert</span>
@@ -84,7 +84,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
                   key={entry.id}
                   type="button"
                   onClick={() => onJumpTo(idx)}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
+                  className={`w-full min-h-[48px] text-left px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 cursor-pointer ${
                     isCurrent
                       ? 'hw-module-selected text-[var(--studio-ink)]'
                       : isFuture
@@ -120,7 +120,7 @@ export const HistoryPanel: React.FC<HistoryPanelProps> = ({
         <button
           type="button"
           onClick={onResetSession}
-          className="text-[11px] font-medium text-[var(--studio-muted)] hover:text-red-400 cursor-pointer"
+          className="h-9 lg:h-7 px-2.5 rounded-full text-[11px] font-medium text-[var(--studio-muted)] hover:text-red-400 cursor-pointer"
         >
           Reset Rig
         </button>

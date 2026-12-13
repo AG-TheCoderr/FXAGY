@@ -8,6 +8,8 @@ import {
   Repeat,
   Square,
   Undo2,
+  Upload,
+  Waves,
 } from 'lucide-react';
 import { studioEngine } from '../dsp/audioEngine';
 
@@ -36,6 +38,8 @@ interface BottomTransportDockProps {
   onToggleRecord: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onUploadFile: (file: File) => void;
+  onSynthVoice: () => void;
 }
 
 const VU_ROWS = 8;
@@ -65,10 +69,14 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
   onToggleRecord,
   onUndo,
   onRedo,
+  onUploadFile,
+  onSynthVoice,
 }) => {
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const timeLabelRef = useRef<HTMLSpanElement | null>(null);
   const vuRowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const scrubPointerIdRef = useRef<number | null>(null);
   const sizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 1 });
   const peakCacheRef = useRef<{
     rev: number;
@@ -153,7 +161,6 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
               if (cache.rev !== bufferRevision || cache.barCount !== barCount) {
                 const peaks = new Float32Array(barCount);
                 const step = Math.max(1, Math.floor(samples.length / barCount));
-                // Stride through huge buffers cleanly for instantaneous peak extraction
                 const innerStride = Math.max(1, Math.floor(step / 64));
                 for (let b = 0; b < barCount; b++) {
                   const start = Math.floor((b / barCount) * samples.length);
@@ -197,10 +204,13 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
               if (timeLabelRef.current) {
                 timeLabelRef.current.textContent = `0.00s / ${durationRef.current.toFixed(2)}s`;
               }
-              ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
-              ctx.font = `500 ${10 * dpr}px "JetBrains Mono", monospace`;
-              ctx.textAlign = 'center';
-              ctx.fillText('DROP AUDIO · REC · SYNTH', w / 2, h / 2 + 3.5 * dpr);
+              // Only show centered hint on wide desktop canvas (mobile shows quick buttons cleanly)
+              if (w >= 460 * dpr) {
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+                ctx.font = `500 ${10 * dpr}px "JetBrains Mono", monospace`;
+                ctx.textAlign = 'center';
+                ctx.fillText('DROP AUDIO · REC · SYNTH', w / 2, h / 2 + 3.5 * dpr);
+              }
             }
           }
         }
@@ -236,7 +246,6 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
         }
       }
 
-      // Only keep continuous 60fps loop active while audio is moving or VU is decaying
       if (isPlaying || isRecording || smoothVu > 0.01) {
         rafId = requestAnimationFrame(drawFrame);
       } else {
@@ -260,39 +269,7 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
     const ratio = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
     studioEngine.readPlayhead = Math.floor(ratio * samples.length);
     dirtyRef.current = true;
-    // Trigger one immediate repaint when scrubbed while paused
-    const curTime = studioEngine.readPlayhead / Math.max(1, studioEngine.sourceSampleRate);
-    if (timeLabelRef.current) {
-      timeLabelRef.current.textContent = `${curTime.toFixed(2)}s / ${durationSec.toFixed(2)}s`;
-    }
-    if (!isPlaying && !isRecording) {
-      const ctx = canvas.getContext('2d');
-      const { w, h, dpr } = sizeRef.current;
-      const cache = peakCacheRef.current;
-      if (ctx && w > 0 && h > 0 && cache.peaks.length > 0) {
-        ctx.fillStyle = '#000000';
-        ctx.fillRect(0, 0, w, h);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
-        for (let dx = 4 * dpr; dx < w; dx += 6 * dpr) {
-          ctx.fillRect(dx, h / 2 - 0.75 * dpr, 1.5 * dpr, 1.5 * dpr);
-        }
-        const barSpacing = Math.max(2.5 * dpr, 3 * dpr);
-        const bw = Math.max(1.4 * dpr, barSpacing - 1.4 * dpr);
-        const maxBarH = h - 10 * dpr;
-        for (let b = 0; b < cache.barCount; b++) {
-          const x = (b / cache.barCount) * w + 1 * dpr;
-          const bh = Math.max(2 * dpr, cache.peaks[b] * maxBarH);
-          ctx.fillStyle = b / cache.barCount <= ratio ? '#ffffff' : 'rgba(255, 255, 255, 0.34)';
-          ctx.fillRect(x, (h - bh) / 2, bw, bh);
-        }
-        const px = Math.max(1 * dpr, Math.min(w - 2 * dpr, ratio * w));
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(px - 0.85 * dpr, 0, 1.8 * dpr, h);
-        ctx.beginPath();
-        ctx.arc(px, 4.5 * dpr, 2.8 * dpr, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+    drawNowRef.current?.();
   };
 
   return (
@@ -309,7 +286,7 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
               onClick={onTogglePlay}
               disabled={!hasAudio}
               aria-label={isPlaying ? 'Pause' : 'Play'}
-              className={`inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+              className={`inline-flex items-center justify-center gap-1.5 h-11 min-w-[44px] px-4 sm:px-5 rounded-full text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
                 isPlaying
                   ? 'hw-key-accent'
                   : hasAudio
@@ -358,14 +335,14 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
             </button>
           </div>
 
-          <div className="flex items-center gap-1 lg:ml-1">
+          <div className="flex items-center gap-1.5 lg:ml-1">
             <button
               type="button"
               disabled={undoCount === 0}
               onClick={onUndo}
               aria-label="Undo"
               title="Undo (Ctrl+Z)"
-              className="inline-flex items-center justify-center h-11 w-10 rounded-full hw-key text-[var(--studio-ink)] disabled:opacity-30 cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center h-11 w-11 rounded-full hw-key text-[var(--studio-ink)] disabled:opacity-30 cursor-pointer shrink-0"
             >
               <Undo2 className="w-4 h-4" />
             </button>
@@ -375,7 +352,7 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
               onClick={onRedo}
               aria-label="Redo"
               title="Redo (Ctrl+Y)"
-              className="inline-flex items-center justify-center h-11 w-10 rounded-full hw-key text-[var(--studio-ink)] disabled:opacity-30 cursor-pointer shrink-0"
+              className="inline-flex items-center justify-center h-11 w-11 rounded-full hw-key text-[var(--studio-ink)] disabled:opacity-30 cursor-pointer shrink-0"
             >
               <Redo2 className="w-4 h-4" />
             </button>
@@ -390,14 +367,26 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
               data-testid="transport-waveform"
               className="w-full h-full block touch-canvas cursor-crosshair"
               onPointerDown={(e) => {
+                if (!hasAudio) return;
+                scrubPointerIdRef.current = e.pointerId;
                 e.currentTarget.setPointerCapture(e.pointerId);
                 scrub(e.clientX);
               }}
               onPointerMove={(e) => {
-                if (e.buttons === 1) scrub(e.clientX);
+                if (scrubPointerIdRef.current === e.pointerId) {
+                  scrub(e.clientX);
+                }
+              }}
+              onPointerUp={(e) => {
+                if (scrubPointerIdRef.current === e.pointerId) {
+                  scrubPointerIdRef.current = null;
+                }
+              }}
+              onPointerCancel={() => {
+                scrubPointerIdRef.current = null;
               }}
             />
-            <span className="pointer-events-none absolute top-1.5 left-2.5 text-[10px] font-mono text-white/60 truncate max-w-[160px]">
+            <span className="pointer-events-none absolute top-1.5 left-2.5 text-[10px] font-mono text-white/60 truncate max-w-[130px] sm:max-w-[180px]">
               {clipName}
             </span>
             <span
@@ -428,6 +417,39 @@ export const BottomTransportDock: React.FC<BottomTransportDockProps> = React.mem
             ))}
           </div>
         </div>
+
+        {/* Mobile Quick Audio Load Row when Empty (immediately usable above the fold on touch devices) */}
+        {!hasAudio && (
+          <div className="lg:hidden grid grid-cols-2 gap-2">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="audio/*"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) onUploadFile(f);
+                e.target.value = '';
+              }}
+            />
+            <button
+              type="button"
+              onClick={onSynthVoice}
+              className="h-11 px-4 rounded-full text-xs font-semibold hw-key-accent inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Waves className="w-4 h-4" />
+              <span>Synth Voice</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="h-11 px-4 rounded-full text-xs font-semibold hw-key text-[var(--studio-ink)] inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Load Audio</span>
+            </button>
+          </div>
+        )}
 
         {/* Right Telemetry + Local Auto-Save Status */}
         <div className="flex items-center justify-between lg:flex-col lg:items-end lg:justify-center gap-1 shrink-0 text-[11px] font-mono tabular-nums text-[var(--studio-muted)] lg:min-w-[180px]">

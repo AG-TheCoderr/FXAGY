@@ -18,6 +18,7 @@ import { LabView } from './components/LabView';
 import { ModularView } from './components/ModularView';
 import { SpatialView } from './components/SpatialView';
 import { SplicerView } from './components/SplicerView';
+import { MobileDrawerTab } from './components/StudioPaneLayout';
 import {
   computeForensicReport,
   ForensicReport,
@@ -74,11 +75,11 @@ function formatClockTime(ts: number): string {
 export default function App() {
   const initialSession = useMemo(() => loadStudioSession(), []);
 
-  const [canvasTouchMode, setCanvasTouchMode] = useState(false);
   const [darkMode, setDarkMode] = useState<boolean>(initialSession?.darkMode ?? true);
   const [activeTab, setActiveTab] = useState<StudioTab>(initialSession?.activeTab ?? 'rack');
   const [tabDirection, setTabDirection] = useState<number>(1);
   const [rightInspectorTab, setRightInspectorTab] = useState<'inspector' | 'history'>('inspector');
+  const [mobileSheetTab, setMobileSheetTab] = useState<MobileDrawerTab | null>(null);
 
   const handleSelectTab = useCallback(
     (nextTab: StudioTab) => {
@@ -86,6 +87,7 @@ export default function App() {
       const prevIdx = NAV_TABS.findIndex((t) => t.id === activeTab);
       const nextIdx = NAV_TABS.findIndex((t) => t.id === nextTab);
       setTabDirection(nextIdx >= prevIdx ? 1 : -1);
+      setMobileSheetTab(null);
       setActiveTab(nextTab);
     },
     [activeTab]
@@ -105,10 +107,14 @@ export default function App() {
   const [regionOutRatio, setRegionOutRatio] = useState(1);
   const [snapZeroX, setSnapZeroX] = useState<boolean>(initialSession?.snapZeroX ?? true);
 
-  // Unified Audio Version History (Loss Aversion & Zeigarnik Effect)
+  // Unified Audio Version History (atomic entries + index avoids StrictMode updater desync)
   const originalSamplesRef = useRef<Float32Array | null>(null);
-  const [historyEntries, setHistoryEntries] = useState<AudioHistoryEntry[]>([]);
-  const [historyIndex, setHistoryIndex] = useState<number>(-1);
+  const [historyState, setHistoryState] = useState<{
+    entries: AudioHistoryEntry[];
+    index: number;
+  }>({ entries: [], index: -1 });
+  const historyEntries = historyState.entries;
+  const historyIndex = historyState.index;
 
   // DSP Analysis
   const [peakDb, setPeakDb] = useState('--');
@@ -298,14 +304,12 @@ export default function App() {
 
       if (options?.setOriginal) {
         originalSamplesRef.current = new Float32Array(samples);
-        setHistoryEntries([entry]);
-        setHistoryIndex(0);
+        setHistoryState({ entries: [entry], index: 0 });
       } else if (options?.pushUndo) {
-        setHistoryEntries((prev) => {
-          const base = historyIndex >= 0 ? prev.slice(0, historyIndex + 1) : prev;
+        setHistoryState((prev) => {
+          const base = prev.index >= 0 ? prev.entries.slice(0, prev.index + 1) : prev.entries;
           const next = [...base, entry].slice(-20);
-          setHistoryIndex(next.length - 1);
-          return next;
+          return { entries: next, index: next.length - 1 };
         });
       }
 
@@ -318,14 +322,14 @@ export default function App() {
         options?.outR ?? 1
       );
     },
-    [applyBufferToEngine, historyIndex]
+    [applyBufferToEngine]
   );
 
   const handleJumpToHistory = useCallback(
     (idx: number) => {
       const target = historyEntries[idx];
       if (!target) return;
-      setHistoryIndex(idx);
+      setHistoryState((prev) => ({ ...prev, index: idx }));
       applyBufferToEngine(new Float32Array(target.samples), sampleRate, clipName, target.label, 0, 1);
     },
     [applyBufferToEngine, clipName, historyEntries, sampleRate]
@@ -621,19 +625,14 @@ export default function App() {
     onToggleTheme: () => setDarkMode((d) => !d),
     rightInspectorTab,
     onChangeRightInspectorTab: setRightInspectorTab,
+    mobileSheetTab,
+    onOpenMobileSheet: setMobileSheetTab,
   };
 
   return (
     <MotionConfig reducedMotion="user">
       <div
         className="min-h-screen lg:h-screen lg:overflow-hidden studio-atmosphere text-[var(--studio-ink)] flex flex-col lg:p-2.5 lg:gap-2.5 pb-16 lg:pb-2.5"
-        data-canvas-touch-mode={canvasTouchMode ? 'edit' : 'scroll'}
-        onPointerDownCapture={(e) => {
-          if (e.pointerType === 'touch' && !canvasTouchMode && e.target instanceof Element && e.target.closest('.touch-canvas')) e.stopPropagation();
-        }}
-        onPointerMoveCapture={(e) => {
-          if (e.pointerType === 'touch' && !canvasTouchMode && e.target instanceof Element && e.target.closest('.touch-canvas')) e.stopPropagation();
-        }}
         onDragOver={(e) => {
           if (e.dataTransfer.types.includes('Files')) {
             e.preventDefault();
@@ -747,18 +746,6 @@ export default function App() {
           </div>
         </header>
 
-        <div className="studio-touch-toolbar order-1 hidden items-center justify-between gap-2 px-3 py-1.5 bento-panel text-xs">
-          <span className="text-[var(--studio-muted)]">{canvasTouchMode ? 'Drag on canvases to edit' : 'Swipe anywhere to scroll'}</span>
-          <button
-            type="button"
-            aria-pressed={canvasTouchMode}
-            onClick={() => setCanvasTouchMode((value) => !value)}
-            className="hw-key rounded-full px-3 min-h-[36px] shrink-0 font-semibold"
-          >
-            {canvasTouchMode ? 'Enable scrolling' : 'Edit canvases'}
-          </button>
-        </div>
-
         {/* Active 3-Pane Workspace with iPhone-Style Fluid Directional View Transition */}
         <div className="studio-scroll-workspace flex-1 min-h-0 flex flex-col order-3 lg:order-2 lg:overflow-hidden">
           <AnimatePresence mode="wait" initial={false}>
@@ -768,7 +755,7 @@ export default function App() {
               animate={{ opacity: 1, x: 0, scale: 1 }}
               exit={{ opacity: 0, x: tabDirection * -10, scale: 0.995 }}
               transition={IOS_VIEW_TRANSITION}
-              className="studio-scroll-workspace flex-1 min-h-0 flex flex-col lg:overflow-hidden will-change-transform"
+              className="studio-scroll-workspace flex-1 min-h-0 flex flex-col lg:overflow-hidden"
             >
               {activeTab === 'rack' && (
                 <FxRackView
@@ -928,6 +915,8 @@ export default function App() {
             onToggleRecord={handleToggleRecord}
             onUndo={handleUndo}
             onRedo={handleRedo}
+            onUploadFile={handleUploadFile}
+            onSynthVoice={handleSynthVoice}
           />
         </div>
 

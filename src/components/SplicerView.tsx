@@ -69,7 +69,10 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const dragModeRef = useRef<'none' | 'in' | 'out' | 'sweep'>('none');
+  const activePointerIdRef = useRef<number | null>(null);
   const sweepAnchorRef = useRef(0);
+  const regionRef = useRef({ inR: regionInRatio, outR: regionOutRatio });
+  regionRef.current = { inR: regionInRatio, outR: regionOutRatio };
   const wordCursorRef = useRef(0);
 
   const [clipboard, setClipboard] = useState<Float32Array | null>(null);
@@ -120,9 +123,12 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
   useEffect(() => {
     dirtyRef.current = true;
     let rafId = 0;
+    let timerId = 0;
+    let disposed = false;
     let lastPlayhead = -1;
 
     const draw = () => {
+      if (disposed) return;
       const canvas = canvasRef.current;
       const data = studioEngine.sourceSamples;
       const curPlayhead = studioEngine.readPlayhead;
@@ -200,13 +206,21 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
             ctx.fillRect(xIn, 0, 2.5 * dpr, h);
             ctx.fillRect(Math.max(0, xOut - 2.5 * dpr), 0, 2.5 * dpr, h);
 
-            ctx.fillRect(xIn, 0, 26 * dpr, 16 * dpr);
-            ctx.fillRect(Math.max(0, xOut - 30 * dpr), 0, 30 * dpr, 16 * dpr);
+            // Top IN/OUT handle badges
+            ctx.fillRect(xIn, 0, 28 * dpr, 18 * dpr);
+            ctx.fillRect(Math.max(0, xOut - 32 * dpr), 0, 32 * dpr, 18 * dpr);
             ctx.fillStyle = '#000000';
             ctx.font = `bold ${9 * dpr}px "JetBrains Mono", monospace`;
             ctx.textAlign = 'left';
-            ctx.fillText('IN', xIn + 5 * dpr, 11.5 * dpr);
-            ctx.fillText('OUT', Math.max(4 * dpr, xOut - 26 * dpr), 11.5 * dpr);
+            ctx.fillText('IN', xIn + 6 * dpr, 12.5 * dpr);
+            ctx.fillText('OUT', Math.max(4 * dpr, xOut - 27 * dpr), 12.5 * dpr);
+
+            // Bottom circular thumb-grab indicators for touch handles
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(xIn + 1.25 * dpr, h - 10 * dpr, 5.5 * dpr, 0, Math.PI * 2);
+            ctx.arc(Math.max(5.5 * dpr, xOut - 1.25 * dpr), h - 10 * dpr, 5.5 * dpr, 0, Math.PI * 2);
+            ctx.fill();
 
             const px = (curPlayhead / data.length) * w;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
@@ -222,20 +236,22 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
 
       if (studioEngine.isPlaying) {
         rafId = requestAnimationFrame(draw);
-      } else {
-        // Lightweight poll only when paused? No — trigger via prop changes & pointer scrubs
-        rafId = window.setTimeout(() => {
-          rafId = requestAnimationFrame(draw);
-        }, 120) as unknown as number;
+      } else if (data && data.length > 0) {
+        timerId = window.setTimeout(() => {
+          if (!disposed) {
+            rafId = requestAnimationFrame(draw);
+          }
+        }, 180);
       }
     };
 
     drawNowRef.current = draw;
     rafId = requestAnimationFrame(draw);
     return () => {
+      disposed = true;
       drawNowRef.current = null;
-      cancelAnimationFrame(rafId);
-      window.clearTimeout(rafId);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (timerId) window.clearTimeout(timerId);
     };
   }, [regionInRatio, regionOutRatio, bufferRevision]);
 
@@ -295,7 +311,7 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
   };
 
   const btnCls =
-    'h-8 px-2.5 rounded-xl text-xs font-medium hw-key text-[var(--studio-ink)] whitespace-nowrap truncate cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed';
+    'h-10 lg:h-8 px-2.5 rounded-xl text-xs font-medium hw-key text-[var(--studio-ink)] whitespace-nowrap truncate cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed';
 
   // LEFT TOOL RAIL (Miller's Law: 3 scannable groups of 5-7 tools)
   const leftContent = (
@@ -338,7 +354,7 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
             type="button"
             onClick={onToggleSnapZeroX}
             aria-pressed={snapZeroX}
-            className={`h-8 px-2.5 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1 border transition-colors cursor-pointer ${
+            className={`h-10 lg:h-8 px-2.5 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1 border transition-colors cursor-pointer ${
               snapZeroX
                 ? 'hw-key-ink font-semibold'
                 : 'hw-key text-[var(--studio-muted)]'
@@ -673,7 +689,7 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
             type="button"
             disabled={!hasAudio}
             onClick={onBakeFx}
-            className="h-8 px-2.5 rounded-xl text-xs font-semibold hw-key-accent cursor-pointer disabled:opacity-40"
+            className="h-10 lg:h-8 px-2.5 rounded-xl text-xs font-semibold hw-key-accent cursor-pointer disabled:opacity-40"
           >
             Bake FX
           </button>
@@ -691,7 +707,7 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
             type="button"
             disabled={!hasAudio}
             onClick={onPlayRegion}
-            className="inline-flex items-center gap-1.5 h-8 px-4 rounded-full text-xs font-semibold hw-key-accent cursor-pointer disabled:opacity-40"
+            className="inline-flex items-center gap-1.5 h-10 lg:h-8 px-4 rounded-full text-xs font-semibold hw-key-accent cursor-pointer disabled:opacity-40"
           >
             <Play className="w-3.5 h-3.5" />
             <span>Play Region</span>
@@ -700,7 +716,7 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
             type="button"
             disabled={!hasAudio}
             onClick={handleSliceWav}
-            className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] cursor-pointer disabled:opacity-35"
+            className="inline-flex items-center gap-1.5 h-10 lg:h-8 px-3.5 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] cursor-pointer disabled:opacity-35"
           >
             <Download className="w-3.5 h-3.5" />
             <span>Slice WAV</span>
@@ -730,34 +746,55 @@ export const SplicerView: React.FC<SplicerViewProps> = ({
           onPointerDown={(e) => {
             if (!hasAudio) return;
             e.currentTarget.setPointerCapture(e.pointerId);
+            activePointerIdRef.current = e.pointerId;
             const r = getRatioFromClientX(e.clientX);
-            if (Math.abs(r - regionInRatio) < 0.035) {
+            const tol = e.pointerType === 'touch' ? 0.075 : 0.035;
+            const { inR, outR } = regionRef.current;
+            const dIn = Math.abs(r - inR);
+            const dOut = Math.abs(r - outR);
+            if (dIn < tol && dIn <= dOut) {
               dragModeRef.current = 'in';
-            } else if (Math.abs(r - regionOutRatio) < 0.035) {
+            } else if (dOut < tol) {
               dragModeRef.current = 'out';
             } else {
               dragModeRef.current = 'sweep';
               sweepAnchorRef.current = r;
-              onSetRegion(r, Math.min(1, r + 0.01));
+              const nextOut = Math.min(1, r + 0.015);
+              regionRef.current = { inR: r, outR: nextOut };
+              onSetRegion(r, nextOut);
             }
           }}
           onPointerMove={(e) => {
-            if (dragModeRef.current === 'none') return;
+            if (dragModeRef.current === 'none' || activePointerIdRef.current !== e.pointerId) return;
             const r = getRatioFromClientX(e.clientX);
+            const { inR, outR } = regionRef.current;
             if (dragModeRef.current === 'in') {
-              onSetRegion(Math.min(regionOutRatio - 0.015, r), regionOutRatio);
+              const nextIn = Math.min(outR - 0.015, r);
+              regionRef.current = { inR: nextIn, outR };
+              onSetRegion(nextIn, outR);
             } else if (dragModeRef.current === 'out') {
-              onSetRegion(regionInRatio, Math.max(regionInRatio + 0.015, r));
+              const nextOut = Math.max(inR + 0.015, r);
+              regionRef.current = { inR, outR: nextOut };
+              onSetRegion(inR, nextOut);
             } else {
               const a = Math.min(sweepAnchorRef.current, r);
               const b = Math.max(sweepAnchorRef.current, r);
-              onSetRegion(a, Math.max(a + 0.015, b));
+              const nextOut = Math.min(1, Math.max(a + 0.015, b));
+              regionRef.current = { inR: a, outR: nextOut };
+              onSetRegion(a, nextOut);
             }
           }}
-          onPointerUp={() => {
-            if (dragModeRef.current !== 'none') {
+          onPointerUp={(e) => {
+            if (activePointerIdRef.current === e.pointerId && dragModeRef.current !== 'none') {
+              activePointerIdRef.current = null;
               dragModeRef.current = 'none';
-              applyOptionalZeroSnap(regionInRatio, regionOutRatio);
+              applyOptionalZeroSnap(regionRef.current.inR, regionRef.current.outR);
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (activePointerIdRef.current === e.pointerId) {
+              activePointerIdRef.current = null;
+              dragModeRef.current = 'none';
             }
           }}
         />

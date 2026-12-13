@@ -999,7 +999,11 @@ export class StudioAudioEngine {
       offVib += p.vibRateHz / sr;
       if (offVib >= 1) offVib -= 1;
       const vibSemis = pitchActive ? Math.sin(2 * Math.PI * offVib) * (p.vibDepth / 100) * 1.2 : 0;
-      const totalSemis = baseSemis + vibSemis;
+      const jitterSemis =
+        pitchActive && p.jitterPercent > 0
+          ? (Math.random() * 2 - 1) * (p.jitterPercent / 100) * 0.45
+          : 0;
+      const totalSemis = baseSemis + vibSemis + jitterSemis;
       const pitchRatio = Math.pow(2, totalSemis / 12);
 
       let s = 0;
@@ -1128,20 +1132,54 @@ export class StudioAudioEngine {
         merge.connect(rMod); rMod.connect(rWet); rWet.connect(rMerge);
         tail = rMerge;
       } else if (item.id === 'dynamics') {
+        const tremBase = offlineCtx.createGain();
+        const tremNorm = (p.tremDepth / 100) * 0.5;
+        tremBase.gain.value = 1.0 - tremNorm;
+        if (tremNorm > 0.001) {
+          const tremOsc = offlineCtx.createOscillator();
+          tremOsc.type = 'sine';
+          tremOsc.frequency.value = p.tremRateHz;
+          tremOsc.start(0);
+          const tremDepth = offlineCtx.createGain();
+          tremDepth.gain.value = tremNorm;
+          tremOsc.connect(tremDepth);
+          tremDepth.connect(tremBase.gain);
+        }
         const comp = offlineCtx.createDynamicsCompressor();
         const cn = p.compPercent / 100;
         comp.threshold.value = -8 - cn * 36;
         comp.ratio.value = 1 + cn * 11;
-        tail.connect(comp);
+        tail.connect(tremBase);
+        tremBase.connect(comp);
         tail = comp;
       } else if (item.id === 'chorus') {
+        const chMid = offlineCtx.createGain();
+        tail.connect(chMid);
+        if (p.chorusMix > 0.5) {
+          const chDel = offlineCtx.createDelay(0.1);
+          chDel.delayTime.value = 0.018;
+          const chLfo = offlineCtx.createOscillator();
+          chLfo.type = 'sine';
+          chLfo.frequency.value = 1.6;
+          chLfo.start(0);
+          const chDepth = offlineCtx.createGain();
+          chDepth.gain.value = 0.0035;
+          chLfo.connect(chDepth);
+          chDepth.connect(chDel.delayTime);
+          const chWet = offlineCtx.createGain();
+          chWet.gain.value = (p.chorusMix / 100) * 0.75;
+          tail.connect(chDel);
+          chDel.connect(chWet);
+          chWet.connect(chMid);
+        }
         const pan = offlineCtx.createStereoPanner();
         pan.pan.value = p.pan / 100;
         const haas = offlineCtx.createDelay(0.05);
         haas.delayTime.value = (p.haasWidth / 100) * 0.018;
         const hm = offlineCtx.createChannelMerger(2);
-        tail.connect(hm, 0, 0);
-        tail.connect(haas); haas.connect(hm, 0, 1);
+        chMid.connect(hm, 0, 0);
+        chMid.connect(haas);
+        haas.connect(hm, 0, 1);
         hm.connect(pan);
         tail = pan;
       } else if (item.id === 'space') {
@@ -1159,18 +1197,13 @@ export class StudioAudioEngine {
         tail.connect(del); del.connect(dfb); dfb.connect(del); del.connect(dw); dw.connect(sm);
         tail = sm;
       } else if (item.id === 'spatial3d' && this.spatialParams.enabled) {
-        const phys = computeBinauralPhysics(this.spatialParams);
-        const dl = offlineCtx.createDelay(0.15); dl.delayTime.value = phys.delaySecL;
-        const dr = offlineCtx.createDelay(0.15); dr.delayTime.value = phys.delaySecR;
-        const fl = offlineCtx.createBiquadFilter(); fl.type = 'lowpass'; fl.frequency.value = phys.shadowHzL;
-        const fr = offlineCtx.createBiquadFilter(); fr.type = 'lowpass'; fr.frequency.value = phys.shadowHzR;
-        const gl = offlineCtx.createGain(); gl.gain.value = phys.gainL * phys.directivityGain;
-        const gr = offlineCtx.createGain(); gr.gain.value = phys.gainR * phys.directivityGain;
-        const m = offlineCtx.createChannelMerger(2);
-        tail.connect(dl); dl.connect(fl); fl.connect(gl); gl.connect(m, 0, 0);
-        tail.connect(dr); dr.connect(fr); fr.connect(gr); gr.connect(m, 0, 1);
-        tail = m;
+        tail = this.appendOfflineSpatialStage(offlineCtx, tail);
       }
+    }
+
+    const spatialInChain = this.fxChain.some((m) => m.id === 'spatial3d' && !m.bypassed);
+    if (!spatialInChain && this.activeTab === 'spatial' && this.spatialParams.enabled) {
+      tail = this.appendOfflineSpatialStage(offlineCtx, tail);
     }
 
     const outGain = offlineCtx.createGain();
@@ -1186,6 +1219,72 @@ export class StudioAudioEngine {
       sr
     );
     return new Blob([wavBytes.buffer as ArrayBuffer], { type: 'audio/wav' });
+  }
+
+  private appendOfflineSpatialStage(
+    offlineCtx: OfflineAudioContext,
+    input: AudioNode
+  ): AudioNode {
+    const phys = computeBinauralPhysics(this.spatialParams);
+    const dirLp = offlineCtx.createBiquadFilter();
+    dirLp.type = 'lowpass';
+    dirLp.frequency.value = phys.directivityCutoffHz;
+    const airLp = offlineCtx.createBiquadFilter();
+    airLp.type = 'lowpass';
+    airLp.frequency.value = phys.airCutoffHz;
+    const pinna = offlineCtx.createBiquadFilter();
+    pinna.type = 'peaking';
+    pinna.Q.value = 4.2;
+    pinna.gain.value = -7.5;
+    pinna.frequency.value = phys.pinnaNotchHz;
+
+    input.connect(dirLp);
+    dirLp.connect(airLp);
+    airLp.connect(pinna);
+
+    const dl = offlineCtx.createDelay(0.15);
+    dl.delayTime.value = phys.delaySecL;
+    const dr = offlineCtx.createDelay(0.15);
+    dr.delayTime.value = phys.delaySecR;
+    const fl = offlineCtx.createBiquadFilter();
+    fl.type = 'lowpass';
+    fl.frequency.value = phys.shadowHzL;
+    const fr = offlineCtx.createBiquadFilter();
+    fr.type = 'lowpass';
+    fr.frequency.value = phys.shadowHzR;
+    const gl = offlineCtx.createGain();
+    gl.gain.value = phys.gainL * phys.directivityGain;
+    const gr = offlineCtx.createGain();
+    gr.gain.value = phys.gainR * phys.directivityGain;
+
+    const merger = offlineCtx.createChannelMerger(2);
+    pinna.connect(dl);
+    dl.connect(fl);
+    fl.connect(gl);
+    gl.connect(merger, 0, 0);
+    pinna.connect(dr);
+    dr.connect(fr);
+    fr.connect(gr);
+    gr.connect(merger, 0, 1);
+
+    const out = offlineCtx.createGain();
+    merger.connect(out);
+
+    if (phys.roomGain > 0.001) {
+      const rDelL = offlineCtx.createDelay(0.1);
+      rDelL.delayTime.value = 0.023;
+      const rDelR = offlineCtx.createDelay(0.1);
+      rDelR.delayTime.value = 0.031;
+      const rGain = offlineCtx.createGain();
+      rGain.gain.value = phys.roomGain;
+      pinna.connect(rDelL);
+      pinna.connect(rDelR);
+      rDelL.connect(rGain);
+      rDelR.connect(rGain);
+      rGain.connect(out);
+    }
+
+    return out;
   }
 }
 

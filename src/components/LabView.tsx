@@ -74,12 +74,18 @@ export const LabView: React.FC<LabViewProps> = ({
   const [targetRmsDb, setTargetRmsDb] = useState(-14);
   const [targetBits, setTargetBits] = useState(12);
   const [targetF0, setTargetF0] = useState(150);
-  const [probeInfo, setProbeInfo] = useState('Hover timeline to probe');
+  const [probeInfo, setProbeInfo] = useState('Touch or hover timeline to probe');
+  const [probeRatio, setProbeRatio] = useState<number | null>(null);
+  const [canvasResizeTick, setCanvasResizeTick] = useState(0);
 
   const waveCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const harmCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const envCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const forensicCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wavePointerRef = useRef<number | null>(null);
+  const harmPointerRef = useRef<number | null>(null);
+  const envPointerRef = useRef<number | null>(null);
+  const forensicPointerRef = useRef<number | null>(null);
 
   const decomp = useMemo(() => computeFourierSeries(drawnWave, EQ_MAX_HARMONICS), [drawnWave]);
   const recon = useMemo(
@@ -107,15 +113,45 @@ export const LabView: React.FC<LabViewProps> = ({
     };
   }, []);
 
+  // Re-render all canvases cleanly on real container size changes (without ResizeObserver loops)
+  useEffect(() => {
+    const lastSizes = new WeakMap<Element, string>();
+    const ro = new ResizeObserver((entries) => {
+      let changed = false;
+      for (const entry of entries) {
+        const key = `${Math.round(entry.contentRect.width)}x${Math.round(entry.contentRect.height)}`;
+        if (lastSizes.get(entry.target) !== key) {
+          lastSizes.set(entry.target, key);
+          changed = true;
+        }
+      }
+      if (changed) {
+        setCanvasResizeTick((t) => t + 1);
+      }
+    });
+    const targets = [
+      waveCanvasRef.current?.parentElement,
+      harmCanvasRef.current?.parentElement,
+      envCanvasRef.current?.parentElement,
+      forensicCanvasRef.current?.parentElement,
+    ];
+    targets.forEach((el) => {
+      if (el) ro.observe(el);
+    });
+    return () => ro.disconnect();
+  }, [subTab]);
+
   useEffect(() => {
     if (subTab !== 'equation') return;
     const canvas = waveCanvasRef.current;
     if (!canvas) return;
-    const dpr = window.devicePixelRatio || 1;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(180, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(120, Math.floor(canvas.clientHeight * dpr));
-    canvas.width = w;
-    canvas.height = h;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -150,7 +186,7 @@ export const LabView: React.FC<LabViewProps> = ({
       else ctx.lineTo(x, y);
     }
     ctx.stroke();
-  }, [subTab, drawnWave, recon]);
+  }, [subTab, drawnWave, recon, canvasResizeTick]);
 
   useEffect(() => {
     if (subTab !== 'equation') return;
@@ -159,8 +195,10 @@ export const LabView: React.FC<LabViewProps> = ({
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(160, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(90, Math.floor(canvas.clientHeight * dpr));
-    canvas.width = w;
-    canvas.height = h;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -181,7 +219,7 @@ export const LabView: React.FC<LabViewProps> = ({
         ctx.fillText(String(n), (n - 0.5) * bw, h - 2 * dpr);
       }
     }
-  }, [subTab, decomp, activeHarmonics]);
+  }, [subTab, decomp, activeHarmonics, canvasResizeTick]);
 
   useEffect(() => {
     if (subTab !== 'equation') return;
@@ -190,8 +228,10 @@ export const LabView: React.FC<LabViewProps> = ({
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(160, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(90, Math.floor(canvas.clientHeight * dpr));
-    canvas.width = w;
-    canvas.height = h;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -222,7 +262,7 @@ export const LabView: React.FC<LabViewProps> = ({
     }
     ctx.stroke();
     ctx.setLineDash([]);
-  }, [subTab, ampContour, pitchContour, envTarget]);
+  }, [subTab, ampContour, pitchContour, envTarget, canvasResizeTick]);
 
   useEffect(() => {
     if (subTab !== 'inspector') return;
@@ -231,8 +271,10 @@ export const LabView: React.FC<LabViewProps> = ({
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const w = Math.max(200, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(150, Math.floor(canvas.clientHeight * dpr));
-    canvas.width = w;
-    canvas.height = h;
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
@@ -285,7 +327,19 @@ export const LabView: React.FC<LabViewProps> = ({
       const y = h - norm * (h * 0.82) - 8 * dpr;
       ctx.fillRect(x - 1.5 * dpr, y - 1.5 * dpr, 3 * dpr, 3 * dpr);
     }
-  }, [subTab, forensicReport]);
+
+    if (probeRatio !== null) {
+      const px = probeRatio * w;
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+      ctx.lineWidth = 1.5 * dpr;
+      ctx.setLineDash([4 * dpr, 3 * dpr]);
+      ctx.beginPath();
+      ctx.moveTo(px, 0);
+      ctx.lineTo(px, h);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }, [subTab, forensicReport, probeRatio, canvasResizeTick]);
 
   const paintWave = (clientX: number, clientY: number) => {
     const canvas = waveCanvasRef.current;
@@ -410,8 +464,34 @@ export const LabView: React.FC<LabViewProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const probeForensicAt = (clientX: number, el: HTMLCanvasElement) => {
+    if (!forensicReport) return;
+    const rect = el.getBoundingClientRect();
+    const r = Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width));
+    setProbeRatio(r);
+    const f = Math.floor(r * forensicReport.timeline.numFrames);
+    const t = (r * forensicReport.durationSec).toFixed(2);
+    const rmsV = forensicReport.timeline.rms[f];
+    const f0V = forensicReport.timeline.f0[f];
+    setProbeInfo(
+      `t=${t}s · RMS ${(rmsV > 1e-5 ? 20 * Math.log10(rmsV) : -90).toFixed(1)}dB · F0 ${
+        f0V > 0 ? `${Math.round(f0V)}Hz` : '--'
+      }`
+    );
+  };
+
+  const plotFormula = () => {
+    const res = evaluateMathExpression(formulaInput);
+    if (res) {
+      setDrawnWave(res);
+      setFormulaError(false);
+    } else {
+      setFormulaError(true);
+    }
+  };
+
   const btnCls =
-    'h-8 px-2.5 rounded-xl text-xs font-medium hw-key text-[var(--studio-ink)] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35';
+    'h-10 lg:h-8 px-2.5 rounded-xl text-xs font-medium hw-key text-[var(--studio-ink)] whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-35';
 
   // LEFT TOOL RAIL
   const leftContent = (
@@ -422,10 +502,10 @@ export const LabView: React.FC<LabViewProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('equation')}
-            className={`h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-2 border cursor-pointer ${
+            className={`h-10 lg:h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               subTab === 'equation'
-                ? 'bg-[var(--studio-ink)] border-[var(--studio-ink)] text-[var(--studio-bg)]'
-                : 'bg-[var(--studio-well)] border-[var(--studio-border)] text-[var(--studio-ink)]'
+                ? 'hw-key-ink'
+                : 'hw-key text-[var(--studio-ink)]'
             }`}
           >
             <Waves className="w-3.5 h-3.5" />
@@ -434,10 +514,10 @@ export const LabView: React.FC<LabViewProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('inspector')}
-            className={`h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-2 border cursor-pointer ${
+            className={`h-10 lg:h-9 px-3.5 rounded-full text-xs font-semibold inline-flex items-center gap-2 cursor-pointer ${
               subTab === 'inspector'
-                ? 'bg-[var(--studio-ink)] border-[var(--studio-ink)] text-[var(--studio-bg)]'
-                : 'bg-[var(--studio-well)] border-[var(--studio-border)] text-[var(--studio-ink)]'
+                ? 'hw-key-ink'
+                : 'hw-key text-[var(--studio-ink)]'
             }`}
           >
             <Activity className="w-3.5 h-3.5" />
@@ -473,7 +553,7 @@ export const LabView: React.FC<LabViewProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--studio-muted)]">
+            <div className="text-[11px] font-medium text-[var(--studio-muted)]">
               Envelopes
             </div>
             <div className="grid grid-cols-3 gap-1">
@@ -495,7 +575,7 @@ export const LabView: React.FC<LabViewProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--studio-muted)]">
+            <div className="text-[11px] font-medium text-[var(--studio-muted)]">
               Harmonic Ops
             </div>
             <div className="grid grid-cols-2 gap-1">
@@ -524,8 +604,8 @@ export const LabView: React.FC<LabViewProps> = ({
           </div>
         </>
       ) : (
-        <div className="space-y-1.5">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--studio-muted)]">
+        <div className="space-y-2">
+          <div className="text-[11px] font-medium text-[var(--studio-muted)]">
             Report Export
           </div>
           <div className="grid grid-cols-2 gap-1.5">
@@ -558,7 +638,7 @@ export const LabView: React.FC<LabViewProps> = ({
                   forensicReport.formantsAndSpectrum.f3Hz
                 )
               }
-              className="w-full h-9 px-3 rounded-md bg-[var(--studio-accent)] text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full h-10 lg:h-9 px-3 rounded-full hw-key-accent text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <Sliders className="w-3.5 h-3.5" />
               <span>Sync Formants</span>
@@ -586,11 +666,18 @@ export const LabView: React.FC<LabViewProps> = ({
               data-testid="equation-wave-canvas"
               className="w-full h-full block touch-canvas cursor-crosshair"
               onPointerDown={(e) => {
-                e.currentTarget.setPointerCapture(e.pointerId);
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                wavePointerRef.current = e.pointerId;
                 paintWave(e.clientX, e.clientY);
               }}
               onPointerMove={(e) => {
-                if (e.buttons === 1) paintWave(e.clientX, e.clientY);
+                if (wavePointerRef.current === e.pointerId) paintWave(e.clientX, e.clientY);
+              }}
+              onPointerUp={(e) => {
+                if (wavePointerRef.current === e.pointerId) wavePointerRef.current = null;
+              }}
+              onPointerCancel={(e) => {
+                if (wavePointerRef.current === e.pointerId) wavePointerRef.current = null;
               }}
             />
           </div>
@@ -604,11 +691,18 @@ export const LabView: React.FC<LabViewProps> = ({
                 ref={harmCanvasRef}
                 className="w-full h-full block touch-canvas cursor-ns-resize"
                 onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                  harmPointerRef.current = e.pointerId;
                   paintHarmonic(e.clientX, e.clientY);
                 }}
                 onPointerMove={(e) => {
-                  if (e.buttons === 1) paintHarmonic(e.clientX, e.clientY);
+                  if (harmPointerRef.current === e.pointerId) paintHarmonic(e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  if (harmPointerRef.current === e.pointerId) harmPointerRef.current = null;
+                }}
+                onPointerCancel={(e) => {
+                  if (harmPointerRef.current === e.pointerId) harmPointerRef.current = null;
                 }}
               />
             </div>
@@ -621,10 +715,11 @@ export const LabView: React.FC<LabViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setEnvTarget('amp')}
-                  className={`h-6 px-2.5 rounded-full text-[11px] font-mono cursor-pointer ${
+                  aria-pressed={envTarget === 'amp'}
+                  className={`h-8 lg:h-6 px-3 lg:px-2.5 rounded-full text-[11px] font-mono cursor-pointer ${
                     envTarget === 'amp'
-                      ? 'bg-emerald-600 text-white'
-                      : 'bg-[var(--studio-well)] text-[var(--studio-muted)]'
+                      ? 'hw-key-ink font-semibold'
+                      : 'hw-key text-[var(--studio-muted)]'
                   }`}
                 >
                   A(t)
@@ -632,10 +727,11 @@ export const LabView: React.FC<LabViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setEnvTarget('pitch')}
-                  className={`h-6 px-2.5 rounded-full text-[11px] font-mono cursor-pointer ${
+                  aria-pressed={envTarget === 'pitch'}
+                  className={`h-8 lg:h-6 px-3 lg:px-2.5 rounded-full text-[11px] font-mono cursor-pointer ${
                     envTarget === 'pitch'
-                      ? 'bg-amber-600 text-white'
-                      : 'bg-[var(--studio-well)] text-[var(--studio-muted)]'
+                      ? 'hw-key-ink font-semibold'
+                      : 'hw-key text-[var(--studio-muted)]'
                   }`}
                 >
                   f0(t)
@@ -647,11 +743,18 @@ export const LabView: React.FC<LabViewProps> = ({
                 ref={envCanvasRef}
                 className="w-full h-full block touch-canvas cursor-crosshair"
                 onPointerDown={(e) => {
-                  e.currentTarget.setPointerCapture(e.pointerId);
+                  try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                  envPointerRef.current = e.pointerId;
                   paintEnvelope(e.clientX, e.clientY);
                 }}
                 onPointerMove={(e) => {
-                  if (e.buttons === 1) paintEnvelope(e.clientX, e.clientY);
+                  if (envPointerRef.current === e.pointerId) paintEnvelope(e.clientX, e.clientY);
+                }}
+                onPointerUp={(e) => {
+                  if (envPointerRef.current === e.pointerId) envPointerRef.current = null;
+                }}
+                onPointerCancel={(e) => {
+                  if (envPointerRef.current === e.pointerId) envPointerRef.current = null;
                 }}
               />
             </div>
@@ -672,19 +775,23 @@ export const LabView: React.FC<LabViewProps> = ({
               ref={forensicCanvasRef}
               data-testid="forensic-canvas"
               className="w-full h-full block touch-canvas cursor-crosshair"
+              onPointerDown={(e) => {
+                if (!forensicReport) return;
+                try { e.currentTarget.setPointerCapture(e.pointerId); } catch {}
+                forensicPointerRef.current = e.pointerId;
+                probeForensicAt(e.clientX, e.currentTarget);
+              }}
               onPointerMove={(e) => {
                 if (!forensicReport) return;
-                const rect = e.currentTarget.getBoundingClientRect();
-                const r = Math.max(0, Math.min(0.999, (e.clientX - rect.left) / rect.width));
-                const f = Math.floor(r * forensicReport.timeline.numFrames);
-                const t = (r * forensicReport.durationSec).toFixed(2);
-                const rmsV = forensicReport.timeline.rms[f];
-                const f0V = forensicReport.timeline.f0[f];
-                setProbeInfo(
-                  `t=${t}s · RMS ${(rmsV > 1e-5 ? 20 * Math.log10(rmsV) : -90).toFixed(1)}dB · F0 ${
-                    f0V > 0 ? `${Math.round(f0V)}Hz` : '--'
-                  }`
-                );
+                if (e.pointerType === 'mouse' || forensicPointerRef.current === e.pointerId) {
+                  probeForensicAt(e.clientX, e.currentTarget);
+                }
+              }}
+              onPointerUp={(e) => {
+                if (forensicPointerRef.current === e.pointerId) forensicPointerRef.current = null;
+              }}
+              onPointerCancel={(e) => {
+                if (forensicPointerRef.current === e.pointerId) forensicPointerRef.current = null;
               }}
             />
           </div>
@@ -733,10 +840,9 @@ export const LabView: React.FC<LabViewProps> = ({
               studioEngine.ensureContext();
               setLiveTone((v) => !v);
             }}
-            className={`inline-flex items-center justify-center gap-1 h-9 rounded-md text-xs font-semibold cursor-pointer ${
-              liveTone
-                ? 'bg-[var(--studio-accent)] text-white'
-                : 'bg-[var(--studio-ink)] text-[var(--studio-bg)]'
+            aria-pressed={liveTone}
+            className={`inline-flex items-center justify-center gap-1 h-10 lg:h-9 rounded-full text-xs font-semibold cursor-pointer ${
+              liveTone ? 'hw-key-accent' : 'hw-key-ink'
             }`}
           >
             {liveTone ? <Square className="w-3 h-3" /> : <Play className="w-3 h-3" />}
@@ -749,7 +855,7 @@ export const LabView: React.FC<LabViewProps> = ({
               studioEngine.eqOneShotProgress = 0;
               studioEngine.eqOneShotPlaying = true;
             }}
-            className={`inline-flex items-center justify-center gap-1 h-9 ${btnCls}`}
+            className="inline-flex items-center justify-center gap-1 h-10 lg:h-9 px-2.5 rounded-full text-xs font-medium hw-key text-[var(--studio-ink)] cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5 text-[var(--studio-accent)]" />
             <span>Fire</span>
@@ -757,7 +863,7 @@ export const LabView: React.FC<LabViewProps> = ({
           <button
             type="button"
             onClick={handleRenderEqToTape}
-            className="inline-flex items-center justify-center gap-1 h-9 rounded-md text-xs font-semibold bg-[var(--studio-accent)] text-white cursor-pointer"
+            className="inline-flex items-center justify-center gap-1 h-10 lg:h-9 rounded-full text-xs font-semibold hw-key-accent cursor-pointer"
           >
             <Disc className="w-3.5 h-3.5" />
             <span>Tape</span>
@@ -801,10 +907,15 @@ export const LabView: React.FC<LabViewProps> = ({
           />
         </div>
 
-        {/* Postel Formula -> Graph */}
+        {/* Formula -> Graph */}
         <div className="space-y-2 pb-3 border-b border-[var(--studio-border)]">
-          <div className="text-[10px] font-mono uppercase tracking-wider text-[var(--studio-muted)]">
-            Formula → Wave
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] font-medium text-[var(--studio-muted)]">
+              Formula → Wave
+            </span>
+            {formulaError && (
+              <span className="text-[10px] font-mono text-red-400">Invalid syntax</span>
+            )}
           </div>
           <input
             type="text"
@@ -814,22 +925,20 @@ export const LabView: React.FC<LabViewProps> = ({
               setFormulaInput(e.target.value);
               setFormulaError(false);
             }}
-            className={`w-full h-8 px-2 rounded-md text-xs font-mono bg-[var(--studio-well)] border ${
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                plotFormula();
+              }
+            }}
+            className={`w-full h-10 lg:h-8 px-2.5 rounded-xl text-xs font-mono bg-[var(--studio-well)] border ${
               formulaError ? 'border-red-500' : 'border-[var(--studio-border)]'
             } text-[var(--studio-ink)]`}
           />
-          <div className="grid grid-cols-3 gap-1">
+          <div className="grid grid-cols-3 gap-1.5">
             <button
               type="button"
-              onClick={() => {
-                const res = evaluateMathExpression(formulaInput);
-                if (res) {
-                  setDrawnWave(res);
-                  setFormulaError(false);
-                } else {
-                  setFormulaError(true);
-                }
-              }}
+              onClick={plotFormula}
               className={btnCls}
             >
               Plot
@@ -839,6 +948,7 @@ export const LabView: React.FC<LabViewProps> = ({
               onClick={() => {
                 const expr = 'sin(w + 2.2*sin(3*w))';
                 setFormulaInput(expr);
+                setFormulaError(false);
                 const res = evaluateMathExpression(expr);
                 if (res) setDrawnWave(res);
               }}
@@ -851,6 +961,7 @@ export const LabView: React.FC<LabViewProps> = ({
               onClick={() => {
                 const expr = 'sin(w) + 0.65*sin(3*w) + 0.45*sin(7*w)';
                 setFormulaInput(expr);
+                setFormulaError(false);
                 const res = evaluateMathExpression(expr);
                 if (res) setDrawnWave(res);
               }}
@@ -870,10 +981,10 @@ export const LabView: React.FC<LabViewProps> = ({
                   key={m}
                   type="button"
                   onClick={() => setNotation(m)}
-                  className={`h-6 px-1.5 rounded text-[10px] font-mono capitalize cursor-pointer ${
+                  className={`h-8 lg:h-6 px-2 lg:px-1.5 rounded-full text-[10px] font-mono capitalize cursor-pointer ${
                     notation === m
-                      ? 'bg-[var(--studio-accent)] text-white'
-                      : 'bg-[var(--studio-well)] text-[var(--studio-muted)]'
+                      ? 'hw-key-ink font-semibold'
+                      : 'hw-key text-[var(--studio-muted)]'
                   }`}
                 >
                   {m.slice(0, 4)}
@@ -887,13 +998,13 @@ export const LabView: React.FC<LabViewProps> = ({
                 setCopiedEq(true);
                 setTimeout(() => setCopiedEq(false), 1200);
               }}
-              className="inline-flex items-center gap-1 h-6 px-2 rounded text-[10px] bg-[var(--studio-well)] border border-[var(--studio-border)] text-[var(--studio-ink)] cursor-pointer"
+              className="inline-flex items-center gap-1 h-8 lg:h-6 px-2.5 lg:px-2 rounded-full text-[10px] hw-key text-[var(--studio-ink)] cursor-pointer"
             >
               {copiedEq ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
               <span>{copiedEq ? 'Copied' : 'Copy'}</span>
             </button>
           </div>
-          <pre className="p-2 rounded bg-[var(--studio-well)] border border-[var(--studio-border)] text-[10px] font-mono text-[var(--studio-ink)] whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
+          <pre className="p-2.5 rounded-xl hw-recess text-[10px] font-mono text-[var(--studio-ink)] whitespace-pre-wrap break-all max-h-24 overflow-y-auto">
             {equationText}
           </pre>
         </div>

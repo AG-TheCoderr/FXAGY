@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { RotateCcw } from 'lucide-react';
 import { parseFlexibleNumber } from '../utils/parseValue';
 
 interface ParamSliderProps {
@@ -40,8 +41,8 @@ export const ParamSlider: React.FC<ParamSliderProps> = React.memo(({
   const pct = Math.max(0, Math.min(100, ((value - min) / Math.max(1e-6, max - min)) * 100));
 
   return (
-    <div className="flex flex-col gap-1">
-      <div className="flex items-center justify-between gap-2 text-xs">
+    <div className="flex flex-col gap-0.5">
+      <div className="flex items-center justify-between gap-2 text-xs min-h-[26px]">
         <label
           htmlFor={id}
           onDoubleClick={() => onChange(defaultVal)}
@@ -53,39 +54,54 @@ export const ParamSlider: React.FC<ParamSliderProps> = React.memo(({
           {label}
         </label>
 
-        {editing ? (
-          <input
-            type="text"
-            aria-label={`Edit ${label} value`}
-            autoFocus
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitDraft}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                commitDraft();
-              } else if (e.key === 'Escape') {
-                setEditing(false);
-              }
-            }}
-            className="w-20 h-5 px-1.5 text-right font-mono text-[11px] tabular-nums rounded-md bg-[var(--studio-well)] border border-[var(--studio-ink)] text-[var(--studio-ink)] outline-none"
-          />
-        ) : (
-          <button
-            type="button"
-            onClick={() => {
-              setDraft(String(value));
-              setEditing(true);
-            }}
-            title="Click to enter exact value"
-            className={`px-1.5 -mr-1.5 rounded-md font-mono text-[11px] tabular-nums hover:bg-[var(--studio-well)] transition-colors cursor-text ${
-              isModified ? 'text-[var(--studio-ink)] font-semibold' : 'text-[var(--studio-muted)]'
-            }`}
-          >
-            {format(value)}
-          </button>
-        )}
+        <div className="flex items-center gap-1">
+          {isModified && !editing && (
+            <button
+              type="button"
+              onClick={() => onChange(defaultVal)}
+              aria-label={`Reset ${label}`}
+              title={`Reset ${label}`}
+              className="h-6 w-6 lg:h-5 lg:w-5 inline-flex items-center justify-center rounded-full text-[var(--studio-muted)] hover:text-[var(--studio-ink)] hover:bg-[var(--studio-well)] transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3 h-3" />
+            </button>
+          )}
+
+          {editing ? (
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={`Edit ${label} value`}
+              autoFocus
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onBlur={commitDraft}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitDraft();
+                } else if (e.key === 'Escape') {
+                  setEditing(false);
+                }
+              }}
+              className="w-20 h-7 lg:h-6 px-2 text-right font-mono text-[11px] tabular-nums rounded-md bg-[var(--studio-well)] border border-[var(--studio-ink)] text-[var(--studio-ink)] outline-none"
+            />
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDraft(String(value));
+                setEditing(true);
+              }}
+              title="Tap to enter exact value"
+              className={`min-h-[28px] lg:min-h-[22px] px-2 -mr-1.5 rounded-md font-mono text-[11px] tabular-nums hover:bg-[var(--studio-well)] transition-colors cursor-text ${
+                isModified ? 'text-[var(--studio-ink)] font-semibold' : 'text-[var(--studio-muted)]'
+              }`}
+            >
+              {format(value)}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Milled physical fader channel with monochrome groove fill */}

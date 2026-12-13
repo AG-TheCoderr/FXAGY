@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowRight,
+  ArrowUp,
   Crosshair,
   GripVertical,
   Mic,
@@ -138,12 +140,20 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
   const xyPadRef = useRef<HTMLDivElement | null>(null);
   const scopeSizeRef = useRef<{ w: number; h: number; dpr: number }>({ w: 0, h: 0, dpr: 1 });
   const drawScopeRef = useRef<(() => void) | null>(null);
+  const xyPointerIdRef = useRef<number | null>(null);
 
   const [scopeMode, setScopeMode] = useState<'dual' | 'fft' | 'wave'>('dual');
-  const [draggingXY, setDraggingXY] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
   const [draggedDockId, setDraggedDockId] = useState<FxModuleType | null>(null);
   const [dropTargetIndex, setDropTargetIndex] = useState<number | null>(null);
+
+  const selectAndInspect = (id: FxModuleType) => {
+    onSelectFx(id);
+    shellProps.onChangeRightInspectorTab('inspector');
+    if (typeof window !== 'undefined' && window.innerWidth < 1024) {
+      shellProps.onOpenMobileSheet('inspector');
+    }
+  };
 
   // Track scope canvas dimensions once via ResizeObserver (zero per-frame layout reflow)
   useEffect(() => {
@@ -316,7 +326,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
           <button
             type="button"
             onClick={onToggleRecord}
-            className={`h-9 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
+            className={`h-10 lg:h-9 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer ${
               isRecording
                 ? 'hw-key-accent'
                 : 'hw-key text-[var(--studio-ink)]'
@@ -340,7 +350,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
           <button
             type="button"
             onClick={() => fileInputRef.current?.click()}
-            className="h-9 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1 hw-key text-[var(--studio-ink)] cursor-pointer"
+            className="h-10 lg:h-9 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1 hw-key text-[var(--studio-ink)] cursor-pointer"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Load</span>
@@ -349,7 +359,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
           <button
             type="button"
             onClick={onSynthVoice}
-            className="h-9 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1 hw-key text-[var(--studio-ink)] cursor-pointer"
+            className="h-10 lg:h-9 rounded-full text-xs font-semibold inline-flex items-center justify-center gap-1 hw-key text-[var(--studio-ink)] cursor-pointer"
           >
             <Waves className="w-3.5 h-3.5 text-[var(--studio-accent)]" />
             <span>Synth</span>
@@ -368,7 +378,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                 key={preset.id}
                 type="button"
                 onClick={() => onApplyPreset(preset)}
-                className={`h-8 px-2.5 rounded-xl text-xs font-medium text-left truncate cursor-pointer ${
+                className={`h-10 lg:h-8 px-2.5 rounded-xl text-xs font-medium text-left truncate cursor-pointer ${
                   active
                     ? 'hw-key-ink font-semibold'
                     : 'hw-key text-[var(--studio-ink)]'
@@ -405,21 +415,17 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                   setDropTargetIndex(null);
                 }}
                 onClick={() => {
-                  if (inChain) {
-                    onSelectFx(id);
-                    shellProps.onChangeRightInspectorTab('inspector');
-                  } else {
+                  if (!inChain) {
                     onAddModule(id);
-                    onSelectFx(id);
-                    shellProps.onChangeRightInspectorTab('inspector');
                   }
+                  selectAndInspect(id);
                 }}
-                className={`w-full h-8 px-3 rounded-xl flex items-center justify-between gap-2 text-xs ${
+                className={`w-full h-10 lg:h-8 px-3 rounded-xl flex items-center justify-between gap-2 text-xs cursor-pointer ${
                   isSelected
                     ? 'hw-module-selected text-[var(--studio-ink)] font-semibold'
                     : inChain
                       ? 'hw-key text-[var(--studio-ink)]'
-                      : 'hw-recess text-[var(--studio-muted)] hover:text-[var(--studio-ink)] cursor-grab'
+                      : 'hw-recess text-[var(--studio-muted)] hover:text-[var(--studio-ink)] lg:cursor-grab'
                 }`}
               >
                 <span className="truncate">{def.name}</span>
@@ -457,13 +463,13 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
             onClick={() =>
               setScopeMode((m) => (m === 'dual' ? 'fft' : m === 'fft' ? 'wave' : 'dual'))
             }
-            className="absolute top-2.5 right-3 h-6 px-2.5 text-[10px] font-mono uppercase rounded-full bg-white/10 border border-white/15 text-white/85 hover:bg-white/20 transition-colors cursor-pointer"
+            className="absolute top-2.5 right-3 h-8 lg:h-6 px-3 lg:px-2.5 text-[10px] font-mono uppercase rounded-full bg-white/10 border border-white/15 text-white/85 hover:bg-white/20 transition-colors cursor-pointer"
           >
             {scopeMode}
           </button>
         </div>
 
-        {/* Circular Compass-Style XY Pitch / Formant Dial (Nothing OS Compass Motif) */}
+        {/* Circular Compass-Style XY Pitch / Formant Dial */}
         <div
           ref={xyPadRef}
           data-testid="xy-morph-pad"
@@ -472,14 +478,26 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
           aria-valuenow={dspParams.pitchSemitones}
           tabIndex={0}
           onPointerDown={(e) => {
+            if ((e.target as HTMLElement).closest('button')) return;
             e.currentTarget.setPointerCapture(e.pointerId);
-            setDraggingXY(true);
+            xyPointerIdRef.current = e.pointerId;
             updateXY(e.clientX, e.clientY);
           }}
           onPointerMove={(e) => {
-            if (draggingXY || e.buttons === 1) updateXY(e.clientX, e.clientY);
+            if (xyPointerIdRef.current === e.pointerId) {
+              updateXY(e.clientX, e.clientY);
+            }
           }}
-          onPointerUp={() => setDraggingXY(false)}
+          onPointerUp={(e) => {
+            if (xyPointerIdRef.current === e.pointerId) {
+              xyPointerIdRef.current = null;
+            }
+          }}
+          onPointerCancel={(e) => {
+            if (xyPointerIdRef.current === e.pointerId) {
+              xyPointerIdRef.current = null;
+            }
+          }}
           onDoubleClick={() => {
             onUpdateParam('pitchSemitones', 0);
             onUpdateParam('formantShift', 0);
@@ -511,7 +529,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
               strokeWidth="1"
             />
           </svg>
-          {/* Crosshair & Crimson Vector Needle Aligned to Knob Coordinates */}
+          {/* Crosshair & Vector Needle Aligned to Knob Coordinates */}
           <svg
             aria-hidden="true"
             viewBox="0 0 200 200"
@@ -551,6 +569,20 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
             {dspParams.pitchSemitones > 0 ? '+' : ''}
             {dspParams.pitchSemitones}st
           </span>
+          {(dspParams.pitchSemitones !== 0 || dspParams.formantShift !== 0) && (
+            <button
+              type="button"
+              onClick={() => {
+                onUpdateParam('pitchSemitones', 0);
+                onUpdateParam('formantShift', 0);
+              }}
+              aria-label="Center XY Morph Pad"
+              className="absolute bottom-2 left-2.5 h-7 px-2.5 rounded-full bg-white/12 border border-white/20 text-[10px] font-mono text-white/90 hover:bg-white/20 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <RotateCcw className="w-2.5 h-2.5" />
+              <span>Zero</span>
+            </button>
+          )}
           <span className="pointer-events-none absolute bottom-2.5 right-3.5 text-[11px] font-mono text-white/75 tabular-nums">
             F {dspParams.formantShift > 0 ? '+' : ''}
             {dspParams.formantShift}%
@@ -600,23 +632,8 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                 key={item.id}
                 layout="position"
                 transition={IOS_SPRING_CARD}
-                whileTap={{ scale: 0.985 }}
                 data-testid={`fx-card-${item.id}`}
-                role="button"
-                aria-label={`Select ${def.name}`}
-                tabIndex={0}
                 draggable
-                onClick={() => {
-                  onSelectFx(item.id);
-                  shellProps.onChangeRightInspectorTab('inspector');
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    onSelectFx(item.id);
-                    shellProps.onChangeRightInspectorTab('inspector');
-                  }
-                }}
                 onDragStart={() => {
                   setDraggedIndex(idx);
                   setDraggedDockId(null);
@@ -634,18 +651,24 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                   setDraggedIndex(null);
                   setDropTargetIndex(null);
                 }}
-                className={`relative rounded-[16px] p-3.5 flex flex-col gap-3 cursor-pointer select-none ${
+                className={`relative rounded-[16px] p-3.5 flex flex-col gap-3 select-none ${
                   isDropTarget
                     ? 'hw-module-selected ring-2 ring-[var(--studio-ink)]/45'
                     : isSelected
                       ? 'hw-module-selected'
                       : 'hw-module'
-                } ${item.bypassed ? 'opacity-50' : ''}`}
+                } ${item.bypassed ? 'opacity-55' : ''}`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    aria-label={`Select ${def.name}`}
+                    aria-pressed={isSelected}
+                    onClick={() => selectAndInspect(item.id)}
+                    className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer rounded-xl -m-1 p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--studio-accent)]"
+                  >
                     <GripVertical
-                      className="w-3.5 h-3.5 text-[var(--studio-muted)] cursor-grab shrink-0"
+                      className="hidden md:block w-3.5 h-3.5 text-[var(--studio-muted)] cursor-grab shrink-0"
                       aria-hidden="true"
                     />
                     <ModuleArcGauge
@@ -662,30 +685,29 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                         {item.bypassed ? 'Bypassed' : 'Live'}
                       </div>
                     </div>
-                  </div>
+                  </button>
 
-                  {/* Tactile Keycaps + iOS Spring UISwitch */}
-                  <div
-                    className="flex items-center gap-1.5 shrink-0"
-                    onClick={(e) => e.stopPropagation()}
-                  >
+                  {/* Tactile Keycaps + iOS Spring UISwitch (zero nested interactive buttons) */}
+                  <div className="flex items-center gap-1.5 shrink-0">
                     <button
                       type="button"
                       disabled={idx === 0}
                       onClick={() => onReorderChain(idx, idx - 1)}
                       aria-label={`Move ${def.name} earlier`}
-                      className="h-6 w-6 inline-flex items-center justify-center rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] disabled:opacity-25 cursor-pointer"
+                      className="h-9 w-9 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] disabled:opacity-25 cursor-pointer"
                     >
-                      <ArrowLeft className="w-3 h-3" />
+                      <ArrowUp className="w-3.5 h-3.5 md:hidden" />
+                      <ArrowLeft className="w-3 h-3 hidden md:block" />
                     </button>
                     <button
                       type="button"
                       disabled={idx === chain.length - 1}
                       onClick={() => onReorderChain(idx, idx + 1)}
                       aria-label={`Move ${def.name} later`}
-                      className="h-6 w-6 inline-flex items-center justify-center rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] disabled:opacity-25 cursor-pointer"
+                      className="h-9 w-9 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] disabled:opacity-25 cursor-pointer"
                     >
-                      <ArrowRight className="w-3 h-3" />
+                      <ArrowDown className="w-3.5 h-3.5 md:hidden" />
+                      <ArrowRight className="w-3 h-3 hidden md:block" />
                     </button>
 
                     {/* Recessed Milled iOS Spring Slide Switch */}
@@ -694,7 +716,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                       onClick={() => onToggleBypass(item.id)}
                       aria-label={`Toggle ${def.name} power`}
                       aria-pressed={!item.bypassed}
-                      className="relative w-10 h-5 rounded-full hw-recess cursor-pointer shrink-0 flex items-center"
+                      className="relative w-11 h-6 lg:w-10 lg:h-5 rounded-full hw-recess cursor-pointer shrink-0 flex items-center"
                     >
                       <span
                         className="absolute left-1.5 w-1.5 h-1.5 rounded-full transition-opacity"
@@ -703,9 +725,9 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                         }}
                       />
                       <motion.span
-                        animate={{ x: item.bypassed ? 4 : 21 }}
+                        animate={{ x: item.bypassed ? 4 : 22 }}
                         transition={IOS_SPRING_PILL}
-                        className={`block w-3.5 h-3.5 rounded-full hw-switch-thumb ${
+                        className={`block w-4 h-4 lg:w-3.5 lg:h-3.5 rounded-full hw-switch-thumb ${
                           item.bypassed ? 'opacity-55' : ''
                         }`}
                       />
@@ -715,15 +737,19 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                       type="button"
                       onClick={() => onRemoveModule(item.id)}
                       aria-label={`Remove ${def.name}`}
-                      className="h-6 w-6 inline-flex items-center justify-center rounded-full hw-key hover:border-[var(--studio-ink)] hover:text-[var(--studio-ink)] text-[var(--studio-muted)] cursor-pointer"
+                      className="h-9 w-9 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-full hw-key hover:border-[var(--studio-ink)] hover:text-[var(--studio-ink)] text-[var(--studio-muted)] cursor-pointer"
                     >
-                      <X className="w-3 h-3" />
+                      <X className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
                     </button>
                   </div>
                 </div>
 
-                {/* Clean Tabular Macro Readout */}
-                <div className="flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--studio-muted)] pt-2 border-t border-[var(--studio-border)]">
+                {/* Clean Tabular Macro Readout (tapping selects & opens mobile inspector) */}
+                <button
+                  type="button"
+                  onClick={() => selectAndInspect(item.id)}
+                  className="w-full flex items-center justify-between gap-2 text-[11px] font-mono tabular-nums text-[var(--studio-muted)] pt-2 border-t border-[var(--studio-border)] text-left cursor-pointer"
+                >
                   {item.id === 'spatial3d' ? (
                     <span className="truncate text-[var(--studio-ink)]">{spatialSummary}</span>
                   ) : (
@@ -744,7 +770,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                       );
                     })
                   )}
-                </div>
+                </button>
               </motion.div>
             );
           })}
@@ -791,7 +817,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                 onClick={() => onToggleBypass(selectedItem.id)}
                 aria-label={`Toggle ${selectedDef.name} bypass`}
                 aria-pressed={!selectedItem.bypassed}
-                className="relative w-10 h-5 rounded-full hw-recess cursor-pointer flex items-center"
+                className="relative w-11 h-6 lg:w-10 lg:h-5 rounded-full hw-recess cursor-pointer flex items-center"
               >
                 <span
                   className="absolute left-1.5 w-1.5 h-1.5 rounded-full transition-opacity"
@@ -800,9 +826,9 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                   }}
                 />
                 <motion.span
-                  animate={{ x: selectedItem.bypassed ? 4 : 21 }}
+                  animate={{ x: selectedItem.bypassed ? 4 : 22 }}
                   transition={IOS_SPRING_PILL}
-                  className={`block w-3.5 h-3.5 rounded-full hw-switch-thumb ${
+                  className={`block w-4 h-4 lg:w-3.5 lg:h-3.5 rounded-full hw-switch-thumb ${
                     selectedItem.bypassed ? 'opacity-55' : ''
                   }`}
                 />
@@ -812,7 +838,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
                 onClick={resetSelectedModule}
                 aria-label={`Reset ${selectedDef.name}`}
                 title="Reset module defaults"
-                className="h-7 w-7 inline-flex items-center justify-center rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] cursor-pointer"
+                className="h-9 w-9 lg:h-7 lg:w-7 inline-flex items-center justify-center rounded-full hw-key text-[var(--studio-muted)] hover:text-[var(--studio-ink)] cursor-pointer"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
               </button>
@@ -825,7 +851,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
             type="button"
             onClick={() => onUpdateParam('reverse', !dspParams.reverse)}
             aria-pressed={dspParams.reverse}
-            className={`w-full h-9 rounded-full text-xs font-semibold cursor-pointer ${
+            className={`w-full h-10 lg:h-9 rounded-full text-xs font-semibold cursor-pointer ${
               dspParams.reverse
                 ? 'hw-key-accent'
                 : 'hw-key text-[var(--studio-ink)]'
@@ -845,7 +871,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
             <button
               type="button"
               onClick={onMatchFormants}
-              className="inline-flex items-center gap-1 h-7 px-3 rounded-full hw-key-ink text-[11px] font-semibold cursor-pointer"
+              className="inline-flex items-center gap-1 h-9 lg:h-7 px-3 rounded-full hw-key-ink text-[11px] font-semibold cursor-pointer"
             >
               <Crosshair className="w-3 h-3" />
               <span>Match Voice</span>
@@ -861,7 +887,7 @@ export const FxRackView: React.FC<FxRackViewProps> = ({
             <button
               type="button"
               onClick={onOpenSpatialTab}
-              className="w-full h-9 rounded-full hw-key-accent text-xs font-semibold cursor-pointer"
+              className="w-full h-10 lg:h-9 rounded-full hw-key-accent text-xs font-semibold cursor-pointer"
             >
               Open 3D Sphere
             </button>
