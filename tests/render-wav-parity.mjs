@@ -71,6 +71,10 @@ try {
   assert.equal(direct.sampleRate, 48000);
   assert.equal(direct.channels, 2);
   assert.deepEqual(errors, []);
+  if (process.env.FXAGY_CHECK_MCP === '1') {
+    const { assertMcpMatchesUi } = await import('../tools/mcp/check-ui.mjs');
+    await assertMcpMatchesUi(fixture, uiWav, direct.duration);
+  }
   console.log('UI/API WAV bytes match; 48 kHz stereo, audible preset, 1 s range, source intact, invalid inputs rejected.');
 } finally {
   await browser.close();
