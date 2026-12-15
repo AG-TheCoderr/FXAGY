@@ -141,6 +141,8 @@ Try a scene brief. **“An old stone door unlocks in a quiet puzzle game. I shou
 
 The [artist guide](.agents/skills/fxagy-sound-design/references/art-direction.md) shows two ways to tell that story in 340 ms. One uses the knock of a latch. The other uses a sudden gap as a seal lets go. Both include runnable `create_sfx` requests.
 
+For a quieter scene, try **“Soft wind outside a closed window. A lamp clicks on close to me.”** The [ambience and foreground guide](.agents/skills/fxagy-sound-design/references/ambience-and-foreground.md) includes a three-second mix you can render in one call and shows how to keep the wind behind the click.
+
 Try asking **“What’s the difference between Jitter and Vibrato, and which one should I use for an uneven pitch wobble?”** The skill can explain controls without rendering audio. Browse the [FX Rack sliders](.agents/skills/fxagy-sound-design/references/rack-sliders.md), [studio controls](.agents/skills/fxagy-sound-design/references/studio-sliders.md) or [Modular nodes](.agents/skills/fxagy-sound-design/references/modular-sliders.md).
 
 ## Full studio controls

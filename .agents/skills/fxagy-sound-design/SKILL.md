@@ -1,6 +1,6 @@
 ---
 name: fxagy-sound-design
-description: Turn scenes and creative briefs into original game and UI sound effects, edit WAV files, build custom patches, spatialize and verify audio using local FXAGY MCP. Use for FXAGY sound direction, critiquing takes, explaining sliders, choosing knob values, and troubleshooting effects such as pitch, jitter and saturation.
+description: Turn scenes and creative briefs into original game and UI sound effects, edit WAV files, build custom patches, spatialize and verify audio using local FXAGY MCP. Use for FXAGY sound direction, balancing soft ambience and foreground actions, critiquing takes, explaining sliders, choosing knob values, and troubleshooting effects such as pitch, jitter and saturation.
 ---
 
 # FXAGY sound design
@@ -10,6 +10,8 @@ For questions about controls, explain the audible effect, direction, units and d
 ## Direct the sound
 
 For creative briefs, start with [art direction](references/art-direction.md). Decide what someone should understand with their eyes closed and what they might mistake it for. Pick the moment that tells the story. Shape the attack, body, tail and movement around it. Give each layer a reason to exist. Leave space for the next action.
+
+For [ambience and foreground](references/ambience-and-foreground.md), let the background establish the place softly. Give the main action a distinct onset and room to be heard. Keep triggered actions out of loops. Distinguish foreground emphasis from a source placed straight ahead.
 
 For a dry game sword swing, shape filtered air first, tuck a much quieter metallic edge near the crest and finish quickly. Omit impact unless requested. If it sounds like a laser, change or remove the tonal layer before reaching for EQ.
 
