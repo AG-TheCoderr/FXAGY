@@ -8,7 +8,7 @@ Build synth patches, edit recordings and mix in 3D. Connect an agent over MCP to
 
 [![Open FXAGY in your browser](docs/showcase/open-fxagy.svg)](https://ag-thecoderr.github.io/FXAGY/)
 
-[Try the studio](#try-the-studio) · [Make your first sound](#make-your-first-sound) · [Set up MCP](#connect-an-ai-agent) · [Developer guide](#developer-guide)
+[Try the studio](#try-the-studio) · [Make your first sound](#make-your-first-sound) · [Set up MCP](#connect-an-ai-agent) · [Sound design skill](#sound-design-skill) · [Developer guide](#developer-guide)
 
 </div>
 
@@ -135,7 +135,9 @@ If your client uses another configuration format, use the same command, argument
 
 Start a new client session, look for `create_sfx` and `edit_audio` under **fxagy**, then [render the example](#make-your-first-sound).
 
-In Codex, open this checkout and invoke [`$fxagy-sound-design`](.agents/skills/fxagy-sound-design/SKILL.md) to guide the agent through sound design and revision. The skill is optional. The MCP connection gives the agent access to the tools.
+## Sound design skill
+
+In Codex, open this checkout and invoke [`$fxagy-sound-design`](.agents/skills/fxagy-sound-design/SKILL.md) to guide the agent through sound design and revision. The skill is optional. The [MCP connection](#connect-an-ai-agent) gives the agent access to the tools. If you already use FXAGY, update your local checkout of `main` and start a fresh agent session. If you installed a separate copy of the skill, refresh the entire `fxagy-sound-design` folder, including its references and scripts.
 
 Try a scene brief. **“An old stone door unlocks in a quiet puzzle game. I should know I can push it now. The door hasn’t moved. No victory tune.”**
 
@@ -196,7 +198,7 @@ VITE_BASE_PATH=/FXAGY/ npm run build
 FXAGY_TEST_STUDIO=1 npm --prefix tools/mcp test
 ```
 
-The MCP suite starts a real stdio client and checks rendered samples, movement, repeatability and source preservation. The studio flag also tests import, editing and export through the built UI.
+The MCP suite starts a real stdio client and checks rendered samples, movement, repeatability and source preservation. It also renders the two door cues and the wind and lamp scene directly from the skill examples. The studio flag also tests import, editing and export through the built UI.
 
 With the Vite dev server running, compare the rack and MCP renders with the editor’s export.
 
