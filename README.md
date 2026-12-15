@@ -143,3 +143,24 @@ Have an idea for a new effect, a better signal visualization or a bug report? Us
 *Sound is a signal. Make it yours.*
 
 </div>
+
+### Call the Rack WAV renderer
+
+`renderRackWav` in `src/dsp/renderRackWav.ts` takes explicit mono PCM, a source sample rate, and optional rack parameters and effect chain. It returns a WAV Blob and output statistics without reading or changing the studio session, downloading anything, or uploading audio. The Rack and Region choices in **Export WAV** use this same renderer. Mixer export is separate.
+
+In a browser, for example:
+
+```ts
+import { renderPresetWav } from './src/dsp/renderRackWav';
+
+const result = await renderPresetWav(
+  { samples: monoPcm, sampleRate: 48000 },
+  'telephone', // The Transistor preset in the rack
+  { bitDepth: 32, range: { startFrame: 0, endFrame: 48000 } }
+);
+const wav = result.blob;
+```
+
+Ranges are half-open source sample indices, before speed changes or tails. The renderer requires Web Audio's `OfflineAudioContext`; this is not yet an MCP server or a normal Node-only renderer. Effects that add noise or random reverb, and 16/24-bit dither, are not expected to be byte-identical across calls.
+
+For the parity test, start Vite with `npm run dev`, make the `playwright` package and its Chromium available, and run `node tests/render-wav-parity.mjs`. The harness can also use an existing `playwright-core` install via `FXAGY_PLAYWRIGHT_MODULE` and a browser binary via `FXAGY_CHROMIUM`.
