@@ -2,6 +2,8 @@
 
 The full MCP mode runs an isolated editor. The user’s open browser, microphone, and real-time device settings are not controlled. A fresh connection is a fresh studio session. Export any work you need to retain.
 
+For control meanings and dependencies, look up the [rack sliders](rack-sliders.md), [studio sliders](studio-sliders.md) or [Modular nodes](modular-sliders.md). Use the live range and step for the selected control.
+
 ## Use these interfaces
 
 | Tool | Use it for |

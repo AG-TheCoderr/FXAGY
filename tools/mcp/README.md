@@ -128,4 +128,11 @@ The stage goes at the end of the rack unless you explicitly place `spatial3d` in
 
 ## Agent sound-design skill
 
-The repository includes [`fxagy-sound-design`](../../.agents/skills/fxagy-sound-design/SKILL.md), a workflow for using all seven tools economically, layering original effects, auditioning takes, and checking finished WAVs. In Codex, open this checkout and invoke `$fxagy-sound-design` with FXAGY MCP configured. The skill does not install or connect MCP by itself.
+Open this checkout in Codex and invoke [`$fxagy-sound-design`](../../.agents/skills/fxagy-sound-design/SKILL.md). For other skill-capable clients, use the complete skill directory so relative links and the WAV checker work. [Connect the server](#install) separately for rendering.
+
+| Task | Guide | Access |
+| --- | --- | --- |
+| Turn a scene into layers or balance a quiet background against a close action | [Art direction](../../.agents/skills/fxagy-sound-design/references/art-direction.md) · [Ambience and foreground](../../.agents/skills/fxagy-sound-design/references/ambience-and-foreground.md) | Compact mode can render the examples with `create_sfx`. |
+| Choose a rack effect or adjust an existing WAV | [FX Rack sliders](../../.agents/skills/fxagy-sound-design/references/rack-sliders.md) | Compact mode accepts supported rack keys in `edit_audio.knobs`. |
+| Build a patch or adjust tracks separately | [Modular nodes](../../.agents/skills/fxagy-sound-design/references/modular-sliders.md) · [Studio controls](../../.agents/skills/fxagy-sound-design/references/studio-sliders.md) | Use [full mode](../../README.md#full-studio-controls) for the editor. |
+| Explain a control or review a saved WAV | [Design and audition](../../.agents/skills/fxagy-sound-design/references/design-and-audition.md) | Explanations need no render. Listening requires a client with audio playback or audition support. |

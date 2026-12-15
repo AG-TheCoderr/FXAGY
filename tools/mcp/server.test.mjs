@@ -368,6 +368,29 @@ test('create from silence, compare real compact/full results and verify layer co
       }
       if (args === click) assert(!a.bytes.equals((await take({ ...args, seed: 22 })).bytes));
     }
+    // Use the published requests so the skill and the renderer stay in sync.
+    async function examples(guide, count) {
+      const path = new URL(`../../.agents/skills/fxagy-sound-design/references/${guide}.md`, import.meta.url);
+      const markdown = await readFile(path, 'utf8');
+      const blocks = [...markdown.matchAll(/^```json\r?\n([\s\S]*?)^```\s*$/gm)];
+      assert.equal(blocks.length, count, guide);
+      return blocks.map(match => JSON.parse(match[1]));
+    }
+    const [latch, seal] = await examples('art-direction', 2);
+    const knock = await take(latch);
+    const release = await take(seal);
+    assert(knock.energy(.18, .211) > .001, 'latch accent at unlock');
+    assert(release.energy(.18, .211) < .01 * release.energy(.12, .17), 'seal gap');
+    assert(release.energy(.212, .26) > .001, 'release after gap');
+
+    const [scene] = await examples('ambience-and-foreground', 1);
+    const mix = await take(scene);
+    for (const bed of [mix.energy(1.23, 1.31), mix.energy(1.47, 1.55)]) {
+      assert(bed > 1e-5, 'background energy before and after the switch');
+      const contrast = 10 * Math.log10(mix.energy(1.35, 1.43) / bed);
+      assert(contrast > 10 && contrast < 20, 'roughly 15 dB rise at the switch');
+    }
+
     const files = await readdir(output);
     for (const invalid of [
       { type: 'speech' }, { ...click, file: 'source.wav' }, { ...click, output: '../x.wav' },
