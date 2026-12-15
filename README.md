@@ -168,3 +168,5 @@ For the parity test, start Vite with `npm run dev`, make the `playwright` packag
 ### Use FXAGY from a desktop AI agent
 
 The [local MCP companion](tools/mcp/README.md) exposes `render_preview` over stdio. It uses the same rack renderer in an offline Chromium session and writes a new preview WAV locally. No change to the static host is needed.
+
+The companion also supports an isolated, offline editor session. It can inspect and operate the actual controls in all six workspaces through [studio tools](tools/mcp/README.md#operate-the-whole-studio), including controls that need a canvas gesture.

@@ -8,6 +8,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { z } from 'zod';
+import { registerStudio } from './studio.mjs';
 
 const MAX_WAV_BYTES = 32 * 1024 * 1024;
 const MAX_SECONDS = 30;
@@ -56,7 +57,7 @@ function validateWav(buffer) {
   if (dataSize / format.block / format.rate > 120) throw new Error('Use a source WAV no longer than two minutes.');
 }
 
-async function readWav(inputDir, file) {
+async function readInput(inputDir, file, json = false) {
   const path = join(inputDir, file);
   let handle;
   try {
@@ -67,7 +68,9 @@ async function readWav(inputDir, file) {
     if (!actual.isFile() || actual.dev !== listed.dev || actual.ino !== listed.ino || actual.nlink !== 1) {
       throw new Error('Use a regular WAV file, not a link.');
     }
-    if (actual.size < 44 || actual.size > MAX_WAV_BYTES) throw new Error('WAV files must be between 44 bytes and 32 MiB.');
+    if (actual.size < (json ? 2 : 44) || actual.size > (json ? 1024 * 1024 : MAX_WAV_BYTES)) {
+      throw new Error(json ? 'Patch JSON must be smaller than 1 MiB.' : 'WAV files must be between 44 bytes and 32 MiB.');
+    }
     const buffer = Buffer.alloc(actual.size);
     let offset = 0;
     while (offset < buffer.length) {
@@ -75,13 +78,14 @@ async function readWav(inputDir, file) {
       if (!bytesRead) throw new Error('The file changed during the read. Try again after saving it.');
       offset += bytesRead;
     }
+    if (json) { JSON.parse(buffer.toString('utf8')); return buffer; }
     if (buffer.toString('ascii', 0, 4) !== 'RIFF' || buffer.toString('ascii', 8, 12) !== 'WAVE') {
       throw new Error('Input must be a RIFF WAV file.');
     }
     validateWav(buffer);
     return buffer;
   } catch (error) {
-    if (error.code) throw new Error('Could not open that WAV in the configured input folder.');
+    if (error.code) throw new Error('Could not open that file in the configured input folder.');
     throw error;
   } finally {
     await handle?.close();
@@ -113,9 +117,9 @@ async function renderInChromium(bundle, request) {
   }
 }
 
-async function writeNewWav(outputDir, bytes) {
+async function writeNewFile(outputDir, bytes, prefix = 'fxagy-preview-', extension = '.wav') {
   if (await realpath(outputDir) !== outputDir) throw new Error('The configured output folder changed.');
-  const path = join(outputDir, 'fxagy-preview-' + randomUUID() + '.wav');
+  const path = join(outputDir, prefix + randomUUID() + extension);
   const handle = await open(path, 'wx', 0o600);
   try {
     await handle.writeFile(bytes);
@@ -160,7 +164,7 @@ async function main() {
     busy = true;
     try {
       if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
-      const source = await readWav(inputDir, file);
+      const source = await readInput(inputDir, file);
       bundlePromise ??= build({
         entryPoints: [resolve(here, 'browser-entry.ts')], platform: 'browser',
         bundle: true, format: 'iife', globalName: 'FXAGYPreview', write: false, logLevel: 'silent',
@@ -168,7 +172,7 @@ async function main() {
       const { wavBase64, ...details } = await renderInChromium(await bundlePromise, {
         ...request, wavBase64: source.toString('base64'),
       });
-      const outputPath = await writeNewWav(outputDir, Buffer.from(wavBase64, 'base64'));
+      const outputPath = await writeNewFile(outputDir, Buffer.from(wavBase64, 'base64'));
       const result = { outputPath, sourceFile: file, startSeconds: request.startSeconds, endSeconds: request.endSeconds, ...details };
       return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
     } catch (error) {
@@ -178,6 +182,20 @@ async function main() {
     }
   });
 
+  const closeStudio = registerStudio(server, {
+    readStudioInput: async (file, json) => {
+      if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
+      return readInput(inputDir, file, json);
+    },
+    writeStudioOutput: async (path, extension) => {
+      const info = await stat(path);
+      if (!info.isFile() || info.size > 128 * 1024 * 1024) throw new Error('Studio download exceeds 128 MiB.');
+      const handle = await open(path, 'r');
+      try { return await writeNewFile(outputDir, await handle.readFile(), 'fxagy-studio-', extension); }
+      finally { await handle.close(); }
+    },
+  });
+  server.onclose = () => { void closeStudio().catch(() => {}); };
   await server.connect(new StdioServerTransport());
 }
 
