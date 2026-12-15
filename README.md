@@ -80,10 +80,10 @@ FXAGY includes a local [Model Context Protocol (MCP) server](tools/mcp/README.md
 
 ### 1. Install the local server
 
-Use **Node.js 22.12+**, npm and an MCP client that can launch a local **stdio** process. The commands below use Bash or Zsh. Already have the repo? Switch to `feat/mcp-create-sfx` and skip the first two lines.
+Use **Node.js 22.12+**, npm and an MCP client that can launch a local **stdio** process. The commands below use Bash or Zsh. If you already have an up-to-date checkout of `main`, skip the first two lines and run the remaining commands from the repository root.
 
 ```bash
-git clone --branch feat/mcp-create-sfx https://github.com/AG-TheCoderr/FXAGY.git
+git clone https://github.com/AG-TheCoderr/FXAGY.git
 cd FXAGY
 npm --prefix tools/mcp ci
 npm --prefix tools/mcp run install:browser
