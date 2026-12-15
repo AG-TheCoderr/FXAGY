@@ -29,7 +29,13 @@ export async function assertMcpMatchesUi(fixture, uiWav, duration) {
     });
     assert(!result.isError, JSON.stringify(result.content));
     assert(uiWav.equals(await readFile(result.structuredContent.outputPath)), 'MCP WAV must match the real Export button');
-    console.log('Stdio MCP and the FXAGY Export button produced byte-identical WAVs.');
+    const compactEdit = await client.callTool({
+      name: 'edit_audio',
+      arguments: { file: 'fixture-voice.wav', style: 'telephone' },
+    });
+    assert(!compactEdit.isError, JSON.stringify(compactEdit.content));
+    assert(uiWav.equals(await readFile(JSON.parse(compactEdit.content[0].text).wav)), 'One-call edit must match the real Export button');
+    console.log('Both stdio render tools and the FXAGY Export button produced byte-identical WAVs.');
   } finally {
     await client?.close();
     await rm(root, { recursive: true, force: true });

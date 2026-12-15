@@ -47,7 +47,7 @@ test('stdio client renders seconds 2–12 and cannot escape the approved input f
     });
     client = new Client({ name: 'fxagy-integration-test', version: '1' });
     await client.connect(transport);
-    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['render_preview', 'studio_inspect', 'studio_action', 'studio_import', 'studio_export']);
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['edit_audio', 'render_preview', 'studio_inspect', 'studio_action', 'studio_import', 'studio_export']);
     const args = { file: 'voice.wav', preset: 'telephone', startSeconds: 2, endSeconds: 12 };
     const call = (overrides = {}) => client.callTool({ name: 'render_preview', arguments: { ...args, ...overrides } });
     for (const invalid of [
@@ -158,6 +158,65 @@ test('MCP controls operate six FXAGY workspaces, import audio, and save the real
     assert.equal(result.filename, 'studio-test.wav');
     assert.equal((await readFile(result.outputPath)).toString('ascii', 0, 4), 'RIFF');
     assert.deepEqual(await readFile(join(input, 'voice.wav')), original);
+  } finally {
+    await client?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test('compact mode uses one tool for clean trims, silence trim, and custom effects', { timeout: 90000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fxagy-compact-'));
+  const input = join(root, 'in'), output = join(root, 'out');
+  let client;
+  try {
+    await Promise.all([mkdir(input), mkdir(output)]);
+    const source = wav(5, 48000);
+    for (const [start, end] of [[0, 1], [2, 3], [4, 5]]) source.fill(0, 44 + 96000 * start, 44 + 96000 * end);
+    await writeFile(join(input, 'voice.wav'), source);
+    client = new Client({ name: 'fxagy-compact-test', version: '1' });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL('server.mjs', import.meta.url))],
+      env: { FXAGY_INPUT_DIR: input, FXAGY_OUTPUT_DIR: output, FXAGY_COMPACT: '1',
+        ...(process.env.FXAGY_CHROMIUM ? { FXAGY_CHROMIUM: process.env.FXAGY_CHROMIUM } : {}),
+      }, stderr: 'inherit',
+    }));
+    const tools = (await client.listTools()).tools;
+    assert.deepEqual(tools.map(t => t.name), ['edit_audio']);
+    console.log('Compact tool catalog: ' + JSON.stringify(tools).length + ' JSON characters');
+    const call = (options = {}) => client.callTool({ name: 'edit_audio', arguments: { file: 'voice.wav', ...options } });
+    assert((await call({ style: 'warm', knobs: { bassDb: 1000 } })).isError);
+    assert((await call({ end: 5.02 })).isError);
+    assert.equal((await readdir(output)).length, 0);
+    async function render(options) {
+      const r = await call(options);
+      assert(!r.isError, JSON.stringify(r.content));
+      assert.equal(r.content.length, 1);
+      const result = JSON.parse(r.content[0].text);
+      const bytes = await readFile(result.wav);
+      assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+      assert.equal(bytes.readUInt32LE(24), 48000);
+      return { result, bytes };
+    }
+    const full = await render({ end: 5, style: 'telephone' });
+    assert.equal(full.result.seconds, 5);
+    const dry = await render({ start: 1, end: 4 });
+    assert.equal(dry.result.seconds, 3);
+    assert.equal(dry.bytes.readUInt16LE(22), 1);
+    for (const i of [0, 51, 1000, 47999, 48000, 50011, 143999]) {
+      const expected = source.readInt16LE(44 + (48000 + i) * 2) / 32768;
+      assert(Math.abs(dry.bytes.readFloatLE(44 + i * 4) - expected) <= 1 / 32768);
+    }
+    const wet = await render({ start: 1, end: 4, style: 'warm', knobs: { bassDb: 4, compPercent: 20 } });
+    assert.equal(wet.result.seconds, 3);
+    assert.equal(wet.bytes.readUInt16LE(22), 2);
+    const plainWet = await render({ start: 1, end: 4, style: 'warm' });
+    assert.notDeepEqual(wet.bytes, plainWet.bytes, 'knob changes must reach the renderer');
+    const auto = await render({ silence: true, style: 'telephone' });
+    assert(auto.result.sourceRange[0] > 0.85 && auto.result.sourceRange[0] < 1);
+    assert(auto.result.sourceRange[1] > 4 && auto.result.sourceRange[1] < 4.2);
+    assert(auto.result.seconds > 3 && auto.result.seconds < 3.3);
+    assert.deepEqual(await readFile(join(input, 'voice.wav')), source);
+    console.log('Compact edit response: ' + JSON.stringify(auto.result).length + ' JSON characters');
   } finally {
     await client?.close();
     await rm(root, { recursive: true, force: true });

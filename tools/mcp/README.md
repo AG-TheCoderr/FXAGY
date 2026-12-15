@@ -75,3 +75,19 @@ Start with `studio_inspect`, use the latest returned IDs, and look again after s
 The session has no internet access and does not grant microphone access, install the PWA, or control your existing browser. Do live recording and device permission changes in your own FXAGY window. Visible controls are reachable through the catalog or gestures; not every individual workflow has been acceptance-tested, and unsupported file types cannot be imported through the companion.
 
 For an end-to-end control test, build the app as above and run `FXAGY_TEST_STUDIO=1 npm --prefix tools/mcp test`. The test visits all six workspaces and uses an actual MCP client to import, tune, exercise a gesture, and save the editor's WAV download.
+
+## Low-token audio edits
+
+Use **edit_audio** when the AI already knows what the user wants. One call can trim the WAV, remove quiet beginning/end, and apply a rack chain. It returns only the output path, length, and the source range used. It never sends a screenshot, waveform, transcript, or audio bytes to the model. Audio decoding and processing stay local.
+
+Add `"FXAGY_COMPACT": "1"` to the MCP server's `env` to expose only **edit_audio**. Leave it unset when you want the full studio controls too. Compact mode doesn't need a studio build or the hosted site.
+
+```json
+{"file":"voice.wav","start":2,"end":12,"silence":true,"style":"warm","knobs":{"bassDb":4,"compPercent":20}}
+```
+
+- Omit `start` and `end` to use the full WAV. `silence` trims only quiet edges, using −45 dBFS RMS and 60 ms of padding; it does not remove pauses inside the clip. Omit both `style` and `chain` for a dry cut. Dry cuts retain the source sample rate and mono/stereo layout; rack effects use the editor's mono downmix.
+- Styles: `clear` (voice clarity), `warm` (gentle warmth), `telephone` (Transistor/radio grit), or an existing rack preset ID. The agent chooses a style and knob values from the user's request. The tool executes those settings; it does not call a separate AI service.
+- To specify effects directly, use `chain: ["filter", "eq", "dynamics"]` and knobs such as `highpassHz`, `bassDb`, and `compPercent`. Knob names, valid ranges, and available module IDs are in the rack catalog in `src/dsp/fxChain.ts`. Overrides are validated against the active modules. Effect renders are new 48 kHz float WAVs; the source stays unchanged. Use `tail: true` for effect tails. Ranges are processed dry-first, so an excerpt does not carry echoes from before the cut.
+
+This is a direct path from an already chosen task to a new file. It does not listen to, identify, or transcribe words in the audio. Use the full studio bridge for more involved editing and the original preview tool when you need configurable output sample rate or bit depth.

@@ -92,7 +92,7 @@ async function readInput(inputDir, file, json = false) {
   }
 }
 
-async function renderInChromium(bundle, request) {
+async function renderInChromium(bundle, request, edit = false) {
   const browser = await chromium.launch({
     headless: true,
     executablePath: process.env.FXAGY_CHROMIUM || undefined,
@@ -106,7 +106,7 @@ async function renderInChromium(bundle, request) {
     const page = await context.newPage();
     await page.addScriptTag({ content: bundle });
     return await Promise.race([
-      page.evaluate((input) => globalThis.FXAGYPreview.renderPreview(input), request),
+      page.evaluate(({ request, edit }) => edit ? globalThis.FXAGYPreview.editAudio(request) : globalThis.FXAGYPreview.renderPreview(request), { request, edit }),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Audio preview timed out. Try a shorter range.')), DEADLINE_MS);
       }),
@@ -142,7 +142,57 @@ async function main() {
   let bundlePromise;
   let busy = false;
   const server = new McpServer({ name: 'fxagy-local', version: '0.1.0' });
-  server.registerTool('render_preview', {
+  const compact = process.env.FXAGY_COMPACT === '1';
+  const failure = (message) => ({ isError: true, content: [{ type: 'text', text: message }] });
+  const basename = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}\.wav$/i);
+  const moduleName = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
+
+  async function renderFile(file, request, edit) {
+    if (busy) return failure('FXAGY is already rendering.');
+    busy = true;
+    try {
+      if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
+      const source = await readInput(inputDir, file);
+      bundlePromise ??= build({
+        entryPoints: [resolve(here, 'browser-entry.ts')], platform: 'browser',
+        bundle: true, format: 'iife', globalName: 'FXAGYPreview', write: false, logLevel: 'silent',
+      }).then(result => result.outputFiles[0].text).catch(error => { bundlePromise = undefined; throw error; });
+      const { wavBase64, ...details } = await renderInChromium(await bundlePromise, {
+        ...request, wavBase64: source.toString('base64'),
+      }, edit);
+      const outputPath = await writeNewFile(outputDir, Buffer.from(wavBase64, 'base64'), edit ? 'fxagy-edit-' : 'fxagy-preview-');
+      if (edit) {
+        const result = { wav: outputPath, seconds: Math.round(details.seconds * 1000) / 1000, sourceRange: details.range };
+        return { content: [{ type: 'text', text: JSON.stringify(result) }] };
+      }
+      const result = { outputPath, sourceFile: file, startSeconds: request.startSeconds, endSeconds: request.endSeconds, ...details };
+      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+    } catch (error) {
+      return failure(error instanceof Error ? error.message.replace(/^page.evaluate: Error: /, '').split('\n')[0] : 'Could not render the WAV.');
+    } finally {
+      busy = false;
+    }
+  }
+
+  server.registerTool('edit_audio', {
+    description: 'Trim and apply FX to a local WAV in one call. No style or chain = dry trim. Styles: clear, warm, telephone (radio grit), or a rack preset ID. For custom tuning, pass module IDs in chain and exact FXAGY knob values. Returns a new local WAV path.',
+    inputSchema: z.strictObject({
+      file: basename,
+      start: z.number().finite().min(0).max(120).optional().describe('Start seconds; default 0'),
+      end: z.number().finite().positive().max(120).optional().describe('End seconds; default end of source'),
+      silence: z.boolean().optional().describe('Trim quiet leading and trailing audio only'),
+      style: moduleName.optional(),
+      chain: z.array(moduleName).max(10).optional().describe('Ordered module IDs, e.g. filter, eq, dynamics'),
+      knobs: z.record(z.string().regex(/^[a-z][A-Za-z0-9]{0,31}$/), z.union([z.number().finite(), z.boolean()])).optional().describe('Overrides like highpassHz, bassDb, or compPercent'),
+      tail: z.boolean().optional().describe('Keep delay/reverb tail; default false'),
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, async ({ file, ...request }) => {
+    if (request.end !== undefined && request.end <= (request.start ?? 0)) return failure('End must be after start.');
+    return renderFile(file, request, true);
+  });
+
+  if (!compact) server.registerTool('render_preview', {
     title: 'Render an FXAGY WAV preview',
     description: 'Apply a named FX Rack preset to part of a local WAV. Supply the filename only from the approved input folder. Examples: telephone (Transistor), radio (Broadcast), titan (Sub Titan), reset (Bypass). Writes a new WAV in the output folder and returns its path. No uploads.',
     inputSchema: z.strictObject({
@@ -156,33 +206,13 @@ async function main() {
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async ({ file, ...request }) => {
-    const failure = (message) => ({ isError: true, content: [{ type: 'text', text: message }] });
-    if (busy) return failure('FXAGY is already rendering. Try again after the current preview finishes.');
     if (request.endSeconds <= request.startSeconds || request.endSeconds - request.startSeconds > MAX_SECONDS) {
       return failure('Choose a range longer than zero and no longer than 30 seconds.');
     }
-    busy = true;
-    try {
-      if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
-      const source = await readInput(inputDir, file);
-      bundlePromise ??= build({
-        entryPoints: [resolve(here, 'browser-entry.ts')], platform: 'browser',
-        bundle: true, format: 'iife', globalName: 'FXAGYPreview', write: false, logLevel: 'silent',
-      }).then(result => result.outputFiles[0].text).catch(error => { bundlePromise = undefined; throw error; });
-      const { wavBase64, ...details } = await renderInChromium(await bundlePromise, {
-        ...request, wavBase64: source.toString('base64'),
-      });
-      const outputPath = await writeNewFile(outputDir, Buffer.from(wavBase64, 'base64'));
-      const result = { outputPath, sourceFile: file, startSeconds: request.startSeconds, endSeconds: request.endSeconds, ...details };
-      return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
-    } catch (error) {
-      return failure(error instanceof Error ? error.message : 'Could not render the preview.');
-    } finally {
-      busy = false;
-    }
+    return renderFile(file, request, false);
   });
 
-  const closeStudio = registerStudio(server, {
+  const closeStudio = compact ? null : registerStudio(server, {
     readStudioInput: async (file, json) => {
       if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
       return readInput(inputDir, file, json);
@@ -195,7 +225,7 @@ async function main() {
       finally { await handle.close(); }
     },
   });
-  server.onclose = () => { void closeStudio().catch(() => {}); };
+  server.onclose = () => { void closeStudio?.().catch(() => {}); };
   await server.connect(new StdioServerTransport());
 }
 
