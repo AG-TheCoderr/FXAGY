@@ -1,29 +1,24 @@
 ---
 name: fxagy-sound-design
-description: Create, edit, audition, spatialize, and deliver audio with FXAGY MCP. Use for generating game or UI sound effects, tuning or trimming recordings, building synth patches, or operating the FXAGY editor. Do not use for unrelated audio tools or to configure a live microphone.
+description: Create original game and UI sound effects from a brief, edit WAV files, build custom patches, spatialize and verify audio using local FXAGY MCP. Use for FXAGY sound design and studio work.
 ---
 
 # FXAGY sound design
 
-Use FXAGY to do the audio work. The MCP tool is the operator, not an audio judge. A file that encodes correctly can still sound wrong.
+Check that FXAGY MCP is connected. This skill supplies instructions only. See [server setup](../../../tools/mcp/README.md) if tools are missing.
 
-## Route the job
+## Choose the route
 
-- **One existing WAV, one edit:** Use `edit_audio` once with the desired range and style, chain, or knob overrides. Omit the chain and style for a dry trim. `silence` removes quiet edges, not internal pauses. Add `spatial` in the same call when requested.
-- **A quick preset audition or export-format choice:** Use `render_preview`. It processes dry selection first and omits tails. It is not necessarily an excerpt of a full wet render. Keep the exact WAV when the user approves that take.
-- **No source, layers, surgical changes, or custom design:** Use the full studio tools. Start with [studio workflow](references/studio-workflow.md) for workspace routing and controls. For original SFX and subjective revisions, use [sound design and auditioning](references/design-and-audition.md). Compact mode only exposes `edit_audio`; it cannot synthesize or layer a sound.
-- Read the repo’s [MCP setup and current inputs](../../../tools/mcp/README.md) only when needed. If a tool or parameter differs, the live tool schema and the current rack catalog win. Do not invent unavailable capabilities.
+- **New sound from silence** — Translate the brief into one `create_sfx` call. Start with [creation controls and examples](references/create-sfx.md). Never import a recording or substitute a generic tone for an unsupported technique.
+- **Existing WAV with a clear edit** — Use `edit_audio` once, combining range, effects and movement. Keep the original unchanged.
+- **Custom patch, surgical edit or missed brief** — Use [full studio controls](references/studio-workflow.md), export, then verify the new WAV. Compact mode has only the two direct tools. If full mode is missing, explain the limit. For a specific layer correction expressible in the recipe, a targeted new `create_sfx` take is also possible.
 
-## Work in short passes
+## Design for the ear
 
-1. Translate the request into a few audible targets: source or synthesis, action, character, duration, and use. For unclear aesthetic choices, make a reasonable first take or two meaningfully different variants before asking for more detail.
-2. Preserve the source, work in the isolated session, and make new outputs in the approved folder. A no-sample request means generate inside FXAGY; do not import audio, substitute an external renderer, or use a microphone. A verified FXAGY output may be reprocessed internally without introducing new audio material.
-3. For a new SFX, design the source and the envelope first. For a revision, identify what sounds wrong and change that layer or stage. If it sounds like a synth tone instead of an object moving, go back to the patch or mix rather than repeatedly EQing the same take. Apply FX or spatial movement only if they help the intended sound.
-4. Audition the actual rendered WAV when audio playback or audio understanding is available. Compare against the brief or authorized reference at similar perceived loudness. If playback is unavailable, say so. Check file integrity, onset, decay, level, and stereo balance with the report below, and let the user judge the subjective quality. Never equate a decode or meter check with listening.
-5. Deliver the chosen take, or up to two clearly labeled alternatives when useful. Include a patch or recipe only if it is useful to reopen, and describe what was actually tested. Keep the exact approved take; changing the render range, random FX, or dither can change a new render. Do not rerender and call it the same take.
+Identify attack, body, tail and movement. For a dry game sword swing, shape filtered air first, tuck a much quieter metallic edge near the crest and finish quickly. Omit impact unless requested. If it sounds like a laser, change or remove the tonal layer before reaching for EQ.
 
-## Keep tool use lean
+For subjective briefs make at most two meaningfully different takes. Change the layer responsible for the problem. [Design and audition](references/design-and-audition.md) covers comparisons.
 
-Use the compact route for known edits. In the studio, reuse the state returned by actions, and get a screenshot only for a visual gesture or ambiguous control. Refresh stale IDs or a panel that is still transitioning. Inspect multiple controls from the same snapshot rather than querying separately. Do not send audio bytes or repeated screenshots to the model merely to show progress.
+Audition the actual files at similar perceived loudness if possible. Otherwise say you couldn't listen. Check the exact WAV with `python3 scripts/wav_report.py /path/to/take.wav` from this skill directory. Check motion over time when requested. Separate listening impressions from measurements. A valid WAV cannot establish a match to the brief.
 
-For an inexpensive objective check run `python3 scripts/wav_report.py /path/to/render.wav` from this skill folder. The report does not listen, identify the sound, or infer realism. For subjective results, no available audition is a verification limit, not a reason to claim success.
+Keep audio local in the approved folders. Return labeled paths. Preserve the exact approved WAV, including previews. Never silently regenerate a chosen take.

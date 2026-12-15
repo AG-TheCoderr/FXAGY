@@ -769,9 +769,10 @@ export function evaluateSynthGraphBlock(
   stateMap: Map<string, NodeDspState>,
   outSampleArray: Float32Array,
   sampleRate: number,
-  controls: { manualGate: number; manualTrig: number; tapeSamples?: Float32Array | null }
+  controls: { manualGate: number; manualTrig: number; tapeSamples?: Float32Array | null; random?: () => number }
 ): void {
   const numSamples = outSampleArray.length;
+  const random = controls.random ?? Math.random;
   const soloNode = plan.find((n) => n.solo);
   const dt = 1.0 / sampleRate;
 
@@ -875,7 +876,7 @@ export function evaluateSynthGraphBlock(
           break;
         }
         case 'noise_gen': {
-          const white = Math.random() * 2 - 1;
+          const white = random() * 2 - 1;
           st.pinkB0 = 0.997 * st.pinkB0 + white * 0.029;
           st.pinkB1 = 0.985 * st.pinkB1 + white * 0.032;
           const pink = st.pinkB0 + st.pinkB1 + white * 0.18;
@@ -892,7 +893,7 @@ export function evaluateSynthGraphBlock(
           }
           st.envLevel *= 0.92 + p.brightness * 0.06;
           st.outputs.audio =
-            (Math.random() * 2 - 1 + Math.sin(st.envLevel * 40)) * 0.5 * st.envLevel * p.amplitude;
+            (random() * 2 - 1 + Math.sin(st.envLevel * 40)) * 0.5 * st.envLevel * p.amplitude;
           break;
         }
         case 'granular_gen': {
@@ -930,7 +931,7 @@ export function evaluateSynthGraphBlock(
           st.autoTimer += dt;
           if (trig > 0.5 || st.autoTimer > 0.85) {
             st.autoTimer = 0;
-            for (let k = 0; k < delaySamples; k++) st.ksBuf[k] = (Math.random() * 2 - 1) * 0.9;
+            for (let k = 0; k < delaySamples; k++) st.ksBuf[k] = (random() * 2 - 1) * 0.9;
           }
           const readIdx = (st.ksIdx - delaySamples + st.ksBuf.length) % st.ksBuf.length;
           const delayed = st.ksBuf[readIdx];
@@ -1025,7 +1026,7 @@ export function evaluateSynthGraphBlock(
           st.shTimer += dt * p.rateHz;
           if (st.shTimer >= 1.0 || trig > 0.5) {
             st.shTimer = 0;
-            st.shTarget = (Math.random() * 2 - 1) * p.depth;
+            st.shTarget = (random() * 2 - 1) * p.depth;
           }
           const slewCoeff = 1.0 - Math.min(0.999, p.slew * 0.995);
           st.shVal += slewCoeff * (st.shTarget - st.shVal);

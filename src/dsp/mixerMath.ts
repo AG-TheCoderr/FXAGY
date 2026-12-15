@@ -165,9 +165,9 @@ export function createMediaPoolAsset(params: {
   };
 }
 
-export function createClipFromAsset(asset: MediaPoolAsset, startSec = 0): MixerClip {
+export function createClipFromAsset(asset: MediaPoolAsset, startSec = 0, id?: string): MixerClip {
   return {
-    id: `clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    id: id ?? `clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     assetId: asset.id,
     name: asset.name,
     startSec: Math.max(0, startSec),
@@ -180,9 +180,9 @@ export function createClipFromAsset(asset: MediaPoolAsset, startSec = 0): MixerC
   };
 }
 
-export function createTrack(name: string, index: number, clips: MixerClip[] = []): MixerTrack {
+export function createTrack(name: string, index: number, clips: MixerClip[] = [], id?: string): MixerTrack {
   return {
-    id: `trk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+    id: id ?? `trk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
     name,
     color: TRACK_SWATCHES[index % TRACK_SWATCHES.length],
     gainDb: 0,

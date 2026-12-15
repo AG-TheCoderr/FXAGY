@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdtemp, mkdir, readFile, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { join, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -47,7 +47,7 @@ test('stdio client renders seconds 2–12 and cannot escape the approved input f
     });
     client = new Client({ name: 'fxagy-integration-test', version: '1' });
     await client.connect(transport);
-    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['edit_audio', 'render_preview', 'studio_inspect', 'studio_action', 'studio_import', 'studio_export']);
+    assert.deepEqual((await client.listTools()).tools.map(t => t.name), ['create_sfx', 'edit_audio', 'render_preview', 'studio_inspect', 'studio_action', 'studio_import', 'studio_export']);
     const args = { file: 'voice.wav', preset: 'telephone', startSeconds: 2, endSeconds: 12 };
     const call = (overrides = {}) => client.callTool({ name: 'render_preview', arguments: { ...args, ...overrides } });
     for (const invalid of [
@@ -68,7 +68,7 @@ test('stdio client renders seconds 2–12 and cannot escape the approved input f
     assert.equal(result.bitDepth, 32);
     const files = await readdir(output);
     assert.equal(files.length, 1);
-    assert.equal(result.outputPath, join(await import('node:fs/promises').then(m => m.realpath(output)), files[0]));
+    assert.equal(result.outputPath, join(await realpath(output), files[0]));
     const bytes = await readFile(result.outputPath);
     assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
     assert.equal(bytes.readUInt16LE(20), 3); // IEEE float PCM
@@ -164,7 +164,7 @@ test('MCP controls operate six FXAGY workspaces, import audio, and save the real
   }
 });
 
-test('compact mode uses one tool for clean trims, silence trim, and custom effects', { timeout: 90000 }, async () => {
+test('compact mode uses one tool for clean trims, silence trim, and custom effects', { timeout: 180000 }, async () => {
   const root = await mkdtemp(join(tmpdir(), 'fxagy-compact-'));
   const input = join(root, 'in'), output = join(root, 'out');
   let client;
@@ -181,7 +181,7 @@ test('compact mode uses one tool for clean trims, silence trim, and custom effec
       }, stderr: 'inherit',
     }));
     const tools = (await client.listTools()).tools;
-    assert.deepEqual(tools.map(t => t.name), ['edit_audio']);
+    assert.deepEqual(tools.map(t => t.name), ['create_sfx', 'edit_audio']);
     console.log('Compact tool catalog: ' + JSON.stringify(tools).length + ' JSON characters');
     const call = (options = {}) => client.callTool({ name: 'edit_audio', arguments: { file: 'voice.wav', ...options } });
     assert((await call({ style: 'warm', knobs: { bassDb: 1000 } })).isError);
@@ -240,6 +240,145 @@ test('compact mode uses one tool for clean trims, silence trim, and custom effec
     assert.deepEqual(await readFile(join(input, 'tone.wav')), tone);
     console.log({ sweepDb, orbitDb });
     console.log('Compact edit response: ' + JSON.stringify(auto.result).length + ' JSON characters');
+  } finally {
+    await client?.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+// Decode the exported IEEE float samples directly, independently of FXAGY/Web Audio.
+function decodeTake(bytes, seconds) {
+  assert.equal(bytes.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(bytes.readUInt32LE(4) + 8, bytes.length);
+  assert.equal(bytes.toString('ascii', 8, 16), 'WAVEfmt ');
+  assert.equal(bytes.readUInt16LE(20), 3);
+  assert.equal(bytes.readUInt16LE(22), 2);
+  assert.equal(bytes.readUInt32LE(24), 48000);
+  assert.equal(bytes.readUInt16LE(34), 32);
+  assert.equal(bytes.toString('ascii', 36, 40), 'data');
+  const frames = Math.round(48000 * seconds);
+  assert.equal(bytes.readUInt32LE(40), frames * 8);
+  assert.equal(bytes.length, 44 + frames * 8);
+  const channels = [0, 1].map(c => Float32Array.from({ length: frames }, (_, i) => bytes.readFloatLE(44 + i*8 + c*4)));
+  let peak = 0;
+  for (const samples of channels) {
+    for (const x of samples) peak = Math.max(peak, Math.abs(x));
+    assert(Math.abs(samples.at(-1)) < 1e-6, 'end discontinuity');
+  }
+  assert(peak > .88 && peak < .9, 'expected finite, linked -1 dBFS peak');
+  const energy = (from, to, ch = 0) => {
+    const window = channels[ch].subarray(Math.round(from*48000), Math.round(to*48000));
+    return window.reduce((sum, x) => sum + x*x, 0) / window.length;
+  };
+  const balance = (a, b) => 10*Math.log10(energy(a,b,0) / energy(a,b,1));
+  return { energy, balance, left: channels[0] };
+}
+
+test('create from silence, compare real compact/full results and verify layer controls', { timeout: 240000 }, async () => {
+  const root = await mkdtemp(join(tmpdir(), 'fxagy-sfx-'));
+  const input = join(root, 'in'), output = join(root, 'out');
+  let client;
+  const size = value => Buffer.byteLength(JSON.stringify(value));
+  const swing = { type: 'air_whoosh', edge: .65, duration: .34, seed: 0, sweep: [-75, 75] };
+  const call = args => client.callTool({ name: 'create_sfx', arguments: args });
+  async function take(args) {
+    const result = await call(args);
+    assert(!result.isError, JSON.stringify(result.content));
+    assert.equal(result.content.length, 1);
+    assert.equal(result.content[0].type, 'text');
+    assert(!result.structuredContent);
+    const info = JSON.parse(result.content[0].text);
+    assert.deepEqual(Object.keys(info), ['wav', 'seconds', 'recipe']);
+    const approved = await realpath(output);
+    for (const path of [info.wav, info.recipe]) assert(path.startsWith(approved + sep));
+    const recipe = JSON.parse(await readFile(info.recipe));
+    assert.deepEqual(recipe.request, args);
+    const bytes = await readFile(info.wav);
+    const expected = args.duration + (args.tail ? .16 : 0);
+    assert.equal(info.seconds, Math.round(48000 * expected) / 48000);
+    return { ...decodeTake(bytes, expected), bytes, recipe, path: info.wav, responseBytes: size(result) };
+  }
+  async function compareMode(compact) {
+    client = new Client({ name: 'fxagy-sfx-test', version: '1' });
+    await client.connect(new StdioClientTransport({
+      command: process.execPath, args: [fileURLToPath(new URL('server.mjs', import.meta.url))],
+      env: { FXAGY_INPUT_DIR: input, FXAGY_OUTPUT_DIR: output, FXAGY_COMPACT: compact ? '1' : '0',
+        ...(process.env.FXAGY_CHROMIUM ? { FXAGY_CHROMIUM: process.env.FXAGY_CHROMIUM } : {}) },
+    }));
+    const catalog = await client.listTools();
+    const render = await take(swing);
+    console.log({ compact, tools: catalog.tools.length, listBytes: size(catalog), createCalls: 1, resultBytes: render.responseBytes });
+    return render;
+  }
+  try {
+    await Promise.all([mkdir(input), mkdir(output)]);
+    const first = await compareMode(false);
+    await client.close();
+    const second = await compareMode(true);
+    assert.notEqual(first.path, second.path);
+    assert(first.bytes.equals(second.bytes), 'same seeded spatial render across sessions');
+    assert(first.balance(.04, .10) > 3 && first.balance(.22, .28) < -3);
+    assert(first.energy(.01, .05) > 1e-6 && first.energy(.26, .29) > 1e-6);
+    assert(first.energy(.14, .2) > 50 * first.energy(.3, .34));
+    assert.equal(first.recipe.layers[2].generator, 'metal');
+    const air = await take({ ...swing, edge: 0 });
+    assert.equal(air.recipe.layers.length, 2);
+    // Undo the global peak scaling using a pre-edge sample. The difference
+    // must be localized at the crest, with energy in the specified metal band.
+    const ratio = first.left[4800] / air.left[4800];
+    const delta = first.left.map((x, i) => x - air.left[i]*ratio);
+    const power = data => data.reduce((sum, x) => sum + x*x, 0);
+    assert(power(delta.subarray(0, 5800)) < 1e-6 && power(delta.subarray(12000)) < 1e-6);
+    const crest = delta.subarray(6500, 10600);
+    assert(power(crest) > .01 && power(crest) < power(air.left.subarray(6500, 10600))*.3);
+    const band = hz => {
+      let re = 0, im = 0;
+      for (let i = 0; i < crest.length; i++) {
+        const phase = 2 * Math.PI * i * hz / 48000;
+        re += Math.cos(phase)*crest[i];
+        im += Math.sin(phase)*crest[i];
+      }
+      return re*re + im*im;
+    };
+    const hz = first.recipe.layers[2].hz;
+    assert(band(hz-15) + band(hz) + band(hz+15) > 10*(band(820) + band(960) + band(1100)));
+    const replay = await take({ type: 'custom', duration: swing.duration, seed: swing.seed, sweep: swing.sweep,
+      layers: first.recipe.layers });
+    assert(replay.bytes.equals(first.bytes), 'resolved layers can be reused for targeted edits');
+    const custom = { type: 'custom', duration: .2, layers: [{ generator: 'sine', hz: 440, attack: .004 }] };
+    const fast = await take(custom);
+    const slow = await take({ ...custom, layers: [{ ...custom.layers[0], attack: .09 }] });
+    assert(fast.energy(.003, .012) > 30*slow.energy(.003, .012));
+    const onset = samples => samples.findIndex(x => Math.abs(x) > .1);
+    assert(onset(slow.left) > onset(fast.left) + 300);
+    const click = { type: 'ui_click', duration: .064, seed: 21 };
+    const impact = { type: 'metallic_impact', duration: .44, seed: 42 };
+    const chime = { type: 'pickup_chime', duration: .58, tail: true, seed: 117 };
+    for (const args of [custom, click, impact, chime]) {
+      const a = args === custom ? fast : await take(args);
+      assert(a.bytes.equals((await take(args)).bytes), 'repeat ' + args.type);
+      assert(a.energy(0, .01) > .0001 && a.energy(args.duration*.65, args.duration*.75) > 1e-6);
+      // With a room enabled the source is still exciting it near dry EOF.
+      // Check decay at actual file EOF and the room interval separately.
+      const end = a.left.length / 48000;
+      assert(a.energy(0, .01) > a.energy(end*.94, end)*10, 'decay ' + args.type);
+      if (args.tail) {
+        assert(a.energy(.58, .61) > 1e-6, 'room tail must contain audio');
+        assert(a.energy(.72, .74) < 1e-9);
+      }
+      if (args === click) assert(!a.bytes.equals((await take({ ...args, seed: 22 })).bytes));
+    }
+    const files = await readdir(output);
+    for (const invalid of [
+      { type: 'speech' }, { ...click, file: 'source.wav' }, { ...click, output: '../x.wav' },
+      { ...click, layers: custom.layers }, { ...click, edge: 1 }, { ...click, seed: -1 },
+      { ...custom, layers: [{ generator: 'sample' }] }, { ...custom, layers: [{ generator: 'metal' }] },
+      { ...custom, layers: [{ generator: 'noise', highpass: 2000, lowpass: 1000 }] },
+      { ...custom, layers: [{ generator: 'noise', start: .19, length: .1 }] },
+    ]) assert((await call(invalid)).isError, JSON.stringify(invalid));
+    assert.deepEqual(await readdir(input), []);
+    assert.deepEqual(await readdir(output), files);
+    assert(first.bytes.equals(await readFile(first.path)), 'chosen take unchanged');
   } finally {
     await client?.close();
     await rm(root, { recursive: true, force: true });

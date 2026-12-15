@@ -1,3 +1,4 @@
+import { renderSfx } from './sfx';
 import { renderPresetWav, renderRackWav, type SpatialMotion } from '../../src/dsp/renderRackWav';
 import { DEFAULT_DSP_PARAMS, FX_MODULE_CATALOG, VOICE_PRESETS, type DspParams, type FxModuleType } from '../../src/dsp/fxChain';
 import { encodeChannelsToWavBytes } from '../../src/dsp/analysis';
@@ -196,4 +197,9 @@ export async function editAudio(request: EditRequest) {
     spatialMotion,
   }, { bitDepth: 32, sampleRate: 48000, channels: 2, limiter: true, includeTail: request.tail ?? false });
   return { wavBase64: await toBase64(rendered.blob), seconds: rendered.durationSec, range };
+}
+
+export async function createSfx(request: Parameters<typeof renderSfx>[0]) {
+  const { blob, ...details } = await renderSfx(request);
+  return { ...details, wavBase64: await toBase64(blob) };
 }

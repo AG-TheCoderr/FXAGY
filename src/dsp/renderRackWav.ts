@@ -48,14 +48,14 @@ export function makeDistortionCurve(amount = 0): Float32Array<ArrayBuffer> {
   return curve;
 }
 
-export function createReverbImpulse(ctx: BaseAudioContext, duration = 2.0, decay = 2.5): AudioBuffer {
+export function createReverbImpulse(ctx: BaseAudioContext, duration = 2.0, decay = 2.5, random = Math.random): AudioBuffer {
   const rate = ctx.sampleRate;
   const length = Math.floor(rate * duration);
   const impulse = ctx.createBuffer(2, length, rate);
   for (let ch = 0; ch < 2; ch++) {
     const data = impulse.getChannelData(ch);
     for (let i = 0; i < length; i++) {
-      data[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / length, decay);
+      data[i] = (random() * 2 - 1) * Math.pow(1 - i / length, decay);
     }
   }
   return impulse;
@@ -72,6 +72,8 @@ export interface RackWavInput {
   params?: Partial<DspParams>;
   chain?: readonly FxRackItem[];
   spatial?: SpatialParams;
+  /** Optional short, repeatable room for one-shots. */
+  reverb?: { seconds: number; random: () => number };
   /** Optional azimuth motion over the rendered dry duration. */
   spatialMotion?: SpatialMotion;
   /** Preserve the Spatial workspace's implicit stage when it is not already in the chain. */
@@ -81,6 +83,8 @@ export interface RackWavInput {
 export interface RackWavOptions extends Omit<ExportWavOptions, 'regionOnly'> {
   /** Half-open range in source samples, before pitch, speed, and effect tails. */
   range?: { startFrame: number; endFrame: number };
+  /** Smooth a one-shot boundary after filters and per-ear propagation delays. */
+  fadeOutSec?: number;
 }
 
 /** Render directly in a Web Audio environment, without the live engine or a download. */
@@ -124,7 +128,13 @@ export async function renderRackWav(input: RackWavInput, options?: RackWavOption
     includeTail &&
     ((spaceActive && (p.reverbPercent > 1 || p.delayPercent > 1)) ||
       (isModuleActive('ringcomb') && p.combMix > 1));
-  const tailSec = hasTailFx ? Math.min(2.4, Math.max(0.6, (p.delayTimeMs / 1000) * 2.5 + (p.reverbPercent / 100) * 1.6)) : 0;
+  const room = input.reverb;
+  if (room && !(room.seconds >= 0.01 && room.seconds <= 2)) {
+    throw new RangeError('Room impulse must be between 0.01 and 2 seconds.');
+  }
+  const roomOnly = room && spaceActive && p.delayPercent === 0 && !isModuleActive('ringcomb');
+  const effectTail = Math.min(2.4, Math.max(0.6, (p.delayTimeMs / 1000) * 2.5 + (p.reverbPercent / 100) * 1.6));
+  const tailSec = !hasTailFx ? 0 : roomOnly ? room.seconds : effectTail;
 
   const outFrames = Math.max(1024, Math.floor(srcData.length / speed) + Math.floor(sr * tailSec));
   const offlineCtx = new OfflineAudioContext(2, outFrames, sr);
@@ -350,7 +360,7 @@ export async function renderRackWav(input: RackWavInput, options?: RackWavOption
       tail = pan;
     } else if (item.id === 'space') {
       const rev = offlineCtx.createConvolver();
-      rev.buffer = createReverbImpulse(offlineCtx, 2.0, 2.5);
+      rev.buffer = createReverbImpulse(offlineCtx, room?.seconds, 2.5, room?.random);
       const rn = p.reverbPercent / 100;
       const rd = offlineCtx.createGain(); rd.gain.value = 1 - rn * 0.4;
       const rw = offlineCtx.createGain(); rw.gain.value = rn * 1.25;
@@ -399,6 +409,12 @@ export async function renderRackWav(input: RackWavInput, options?: RackWavOption
         ]
       : [chL, chR];
 
+  if (options?.fadeOutSec) {
+    const frames = Math.min(outChannels[0].length, Math.round(options.fadeOutSec * targetSr));
+    for (const channel of outChannels) {
+      for (let i = 0; i < frames; i++) channel[channel.length - 1 - i] *= i / frames;
+    }
+  }
   if (useNormalize) {
     outChannels = normalizeStereoChannels(outChannels, -1.0);
   }

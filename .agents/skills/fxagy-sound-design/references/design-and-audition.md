@@ -23,4 +23,17 @@ Choose a target the ear can judge: “one fast swing, no impact, mostly air with
 1. Decode the exact output. Check duration, channel layout, peak, unsafe clipping, unexpected silence, DC offset and whether the end stops sharply at a high level. `wav_report.py` provides inexpensive checks. Metrics are evidence of file behavior, not of realism or timbre.
 2. If you can actually audition, compare at similar playback level. Listen for onset, body, tail, unwanted ringing, awkward edits, and whether a layer masks what matters. For spatial effects, listen in stereo; for game/UI cues, also check whether the centered version still reads.
 3. Revise the specific issue once identified. If two reasonable variants remain or you cannot audition, give the user the choices and say what is unverified. Do not claim an effect matches an external reference without comparing to the authorized reference.
-4. Preserve the exact chosen render. Label previews and finals honestly. Random modulation, fresh reverb impulse and integer dither can make identical settings produce different bytes. A dry-first short preview can also differ from the same stretch of an effect rendered over the whole clip.
+4. Preserve the exact chosen render. Label previews and finals honestly. Creation seeds its noise and room. Other tools can generate fresh modulation or reverb, and changing bit depth changes the encoded samples. A dry-first short preview can also differ from the same stretch of an effect rendered over the whole clip.
+
+## Verify the specific revision
+
+For a timed accent, read the recipe's start, attack and length. Check the crest and compare neighboring frequency bands in the same time window. A spectral peak can suggest a ringing mode but cannot tell you whether the glint sounds right. Compare the air outside that window with levels matched. Changing or disabling metal can change global normalization even if the air tracks are identical.
+
+For a sweep, compare channel energy in the first and last active portions. A whole-file average near zero can hide motion. If FFmpeg is available, these commands show per-channel RMS for a 330 ms example. The original WAV is read only.
+
+```sh
+ffmpeg -hide_banner -i take.wav -af 'atrim=start=0.03:end=0.09,astats=reset=0' -f null -
+ffmpeg -hide_banner -i take.wav -af 'atrim=start=0.21:end=0.27,astats=reset=0' -f null -
+```
+
+For left to right, channel 1 should dominate early and channel 2 late. Verify your chosen file's digest before and after copying it for delivery.

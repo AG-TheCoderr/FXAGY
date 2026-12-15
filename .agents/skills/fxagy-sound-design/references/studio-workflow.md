@@ -6,6 +6,7 @@ The full MCP mode runs an isolated editor. The user’s open browser, microphone
 
 | Tool | Use it for |
 | --- | --- |
+| `create_sfx` | New sound from silence. See [creation controls](create-sfx.md). |
 | `edit_audio` | A WAV edit with optional `start`/`end` in seconds, leading/trailing silence removal, a named style or explicit ordered `chain` and numeric `knobs`, and optional `spatial`. Returns a short JSON text result with the new path. Silence trim is an edge threshold, not noise removal. Rack processing downmixes to mono before effects; dry cuts preserve channel layout and source rate. |
 | `render_preview` | An existing FX Rack preset on a bounded WAV excerpt with explicit sample rate, bit depth, and channels. Useful for auditioning or a portable PCM export. |
 | `studio_inspect` | Current workspace, named controls, values, bounds, and optionally a screenshot. Start here for GUI work; do not invent control IDs. |

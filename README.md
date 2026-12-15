@@ -161,12 +161,12 @@ const result = await renderPresetWav(
 const wav = result.blob;
 ```
 
-Ranges are half-open source sample indices, before speed changes or tails. The renderer requires Web Audio's `OfflineAudioContext`; this is not yet an MCP server or a normal Node-only renderer. Effects that add noise or random reverb, and 16/24-bit dither, are not expected to be byte-identical across calls.
+Ranges are half-open source sample indices, before speed changes or tails. The renderer requires Web Audio's `OfflineAudioContext`. The local MCP server provides that environment through offline Chromium. Effects that add noise or random reverb, and 16/24-bit dither, are not expected to be byte-identical across calls.
 
 For the parity test, start Vite with `npm run dev`, make the `playwright` package and its Chromium available, and run `node tests/render-wav-parity.mjs`. The harness can also use an existing `playwright-core` install via `FXAGY_PLAYWRIGHT_MODULE` and a browser binary via `FXAGY_CHROMIUM`.
 
 ### Use FXAGY from a desktop AI agent
 
-The [local MCP companion](tools/mcp/README.md) exposes `render_preview` over stdio. It uses the same rack renderer in an offline Chromium session and writes a new preview WAV locally. No change to the static host is needed.
+The [local MCP companion](tools/mcp/README.md) exposes `create_sfx` for original effects from silence and `edit_audio` for existing WAVs over stdio. Full mode adds `render_preview` and studio controls. Use the [sound design skill](.agents/skills/fxagy-sound-design/SKILL.md) with the connected server. No change to the static host is needed.
 
 The companion also supports an isolated, offline editor session. It can inspect and operate the actual controls in all six workspaces through [studio tools](tools/mcp/README.md#operate-the-whole-studio), including controls that need a canvas gesture.

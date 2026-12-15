@@ -8,6 +8,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { build } from 'esbuild';
 import { chromium } from 'playwright';
 import { z } from 'zod';
+import { sfxSchema } from './sfx-schema.mjs';
 import { registerStudio } from './studio.mjs';
 
 const MAX_WAV_BYTES = 32 * 1024 * 1024;
@@ -92,28 +93,32 @@ async function readInput(inputDir, file, json = false) {
   }
 }
 
-async function renderInChromium(bundle, request, edit = false) {
-  const browser = await chromium.launch({
+async function launchRenderer() {
+  return chromium.launch({
     headless: true,
     executablePath: process.env.FXAGY_CHROMIUM || undefined,
     timeout: 15_000,
     args: ['--autoplay-policy=no-user-gesture-required'],
   }).catch(() => { throw new Error('Could not start Chromium. Run npm run install:browser in tools/mcp.'); });
+}
+
+// Share the browser process across takes, never the page or audio state.
+async function renderInChromium(browser, bundle, request, operation) {
   let timer;
+  const context = await browser.newContext({ offline: true, serviceWorkers: 'block' });
   try {
-    const context = await browser.newContext({ offline: true, serviceWorkers: 'block' });
     await context.route('**/*', route => route.abort());
     const page = await context.newPage();
     await page.addScriptTag({ content: bundle });
     return await Promise.race([
-      page.evaluate(({ request, edit }) => edit ? globalThis.FXAGYPreview.editAudio(request) : globalThis.FXAGYPreview.renderPreview(request), { request, edit }),
+      page.evaluate(({ request, operation }) => globalThis.FXAGYPreview[operation](request), { request, operation }),
       new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('Audio preview timed out. Try a shorter range.')), DEADLINE_MS);
       }),
     ]);
   } finally {
     clearTimeout(timer);
-    await browser.close();
+    await context.close();
   }
 }
 
@@ -139,7 +144,7 @@ async function main() {
     throw new Error('Set separate input and output folders that are not nested.');
   }
 
-  let bundlePromise;
+  let bundlePromise, renderer;
   let busy = false;
   const server = new McpServer({ name: 'fxagy-local', version: '0.1.0' });
   const compact = process.env.FXAGY_COMPACT === '1';
@@ -147,20 +152,30 @@ async function main() {
   const basename = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._ -]{0,119}\.wav$/i);
   const moduleName = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/);
 
-  async function renderFile(file, request, edit) {
+  async function renderFile(operation, request, file) {
     if (busy) return failure('FXAGY is already rendering.');
     busy = true;
     try {
-      if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
-      const source = await readInput(inputDir, file);
+      if (file !== undefined) {
+        if (await realpath(inputDir) !== inputDir) throw new Error('The configured input folder changed.');
+        request = { ...request, wavBase64: (await readInput(inputDir, file)).toString('base64') };
+      }
       bundlePromise ??= build({
         entryPoints: [resolve(here, 'browser-entry.ts')], platform: 'browser',
         bundle: true, format: 'iife', globalName: 'FXAGYPreview', write: false, logLevel: 'silent',
       }).then(result => result.outputFiles[0].text).catch(error => { bundlePromise = undefined; throw error; });
-      const { wavBase64, ...details } = await renderInChromium(await bundlePromise, {
-        ...request, wavBase64: source.toString('base64'),
-      }, edit);
-      const outputPath = await writeNewFile(outputDir, Buffer.from(wavBase64, 'base64'), edit ? 'fxagy-edit-' : 'fxagy-preview-');
+      const bundle = await bundlePromise;
+      if (!renderer?.isConnected()) renderer = await launchRenderer();
+      const { wavBase64, ...details } = await renderInChromium(renderer, bundle, request, operation);
+      const bytes = Buffer.from(wavBase64, 'base64');
+      if (operation === 'createSfx') {
+        validateWav(bytes);
+        const wav = await writeNewFile(outputDir, bytes, 'fxagy-sfx-');
+        const recipe = await writeNewFile(outputDir, JSON.stringify(details.recipe, null, 2), 'fxagy-recipe-', '.json');
+        return { content: [{ type: 'text', text: JSON.stringify({ wav, seconds: details.seconds, recipe }) }] };
+      }
+      const edit = operation === 'editAudio';
+      const outputPath = await writeNewFile(outputDir, bytes, edit ? 'fxagy-edit-' : 'fxagy-preview-');
       if (edit) {
         const result = { wav: outputPath, seconds: Math.round(details.seconds * 1000) / 1000, sourceRange: details.range };
         return { content: [{ type: 'text', text: JSON.stringify(result) }] };
@@ -173,6 +188,12 @@ async function main() {
       busy = false;
     }
   }
+
+  server.registerTool('create_sfx', {
+    description: 'Synthesize a new local WAV from silence. Returns wav, seconds and a local recipe path. Reuse the exact file for an approved take.',
+    inputSchema: sfxSchema,
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
+  }, request => renderFile('createSfx', request));
 
   server.registerTool('edit_audio', {
     description: 'Trim and apply FX to a local WAV in one call. No style or chain = dry trim. Styles: clear, warm, telephone (radio grit), or a rack preset ID. For custom tuning, pass module IDs in chain and exact FXAGY knob values. Use spatial for binaural position, sweep or orbit. Returns a new local WAV path.',
@@ -197,7 +218,7 @@ async function main() {
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async ({ file, ...request }) => {
     if (request.end !== undefined && request.end <= (request.start ?? 0)) return failure('End must be after start.');
-    return renderFile(file, request, true);
+    return renderFile('editAudio', request, file);
   });
 
   if (!compact) server.registerTool('render_preview', {
@@ -217,7 +238,7 @@ async function main() {
     if (request.endSeconds <= request.startSeconds || request.endSeconds - request.startSeconds > MAX_SECONDS) {
       return failure('Choose a range longer than zero and no longer than 30 seconds.');
     }
-    return renderFile(file, request, false);
+    return renderFile('renderPreview', request, file);
   });
 
   const closeStudio = compact ? null : registerStudio(server, {
@@ -233,7 +254,11 @@ async function main() {
       finally { await handle.close(); }
     },
   });
-  server.onclose = () => { void closeStudio?.().catch(() => {}); };
+  server.server.onclose = () => {
+    void closeStudio?.().catch(() => {});
+    void renderer?.close().catch(() => {});
+  };
+  process.stdin.once('end', () => { void server.close(); });
   await server.connect(new StdioServerTransport());
 }
 
