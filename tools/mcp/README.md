@@ -91,3 +91,17 @@ Add `"FXAGY_COMPACT": "1"` to the MCP server's `env` to expose only **edit_audio
 - To specify effects directly, use `chain: ["filter", "eq", "dynamics"]` and knobs such as `highpassHz`, `bassDb`, and `compPercent`. Knob names, valid ranges, and available module IDs are in the rack catalog in `src/dsp/fxChain.ts`. Overrides are validated against the active modules. Effect renders are new 48 kHz float WAVs; the source stays unchanged. Use `tail: true` for effect tails. Ranges are processed dry-first, so an excerpt does not carry echoes from before the cut.
 
 This is a direct path from an already chosen task to a new file. It does not listen to, identify, or transcribe words in the audio. Use the full studio bridge for more involved editing and the original preview tool when you need configurable output sample rate or bit depth.
+
+### One-call Spatial 3D
+
+Add `spatial` to **edit_audio** to use the existing FXAGY binaural stage without opening the studio. This can be combined with a trim, style, or exact rack settings:
+
+```json
+{"file":"flyby.wav","start":0,"end":3,"spatial":{"sweep":[-75,75],"distance":1.5,"room":10}}
+```
+
+- **Fixed position:** `{"az":-60,"el":15,"distance":2,"room":10}`. Azimuth and elevation are degrees, distance is meters, and room is reflection percent.
+- **Sweep:** `{"sweep":[-75,75]}` moves left → right across the edited duration. The two values set start and end azimuth, so omit `az`.
+- **Orbit:** `{"az":0,"orbit":0.5}` starts in front and goes around once every two seconds. A negative rate reverses direction. Do not combine orbit with sweep.
+
+The stage goes at the end of the rack unless you explicitly place `spatial3d` in the chain. Motion uses the spatial engine's per-ear delays, cutoffs, and gains. Audio remains local and the result is a stereo WAV; use headphones to hear the binaural cues. Advanced live controls such as head angle are still available through the full studio bridge.

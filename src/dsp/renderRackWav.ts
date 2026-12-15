@@ -61,6 +61,10 @@ export function createReverbImpulse(ctx: BaseAudioContext, duration = 2.0, decay
   return impulse;
 }
 
+export type SpatialMotion =
+  | { sweep: readonly [number, number]; orbitHz?: never }
+  | { orbitHz: number; sweep?: never };
+
 export interface RackWavInput {
   /** Mono PCM, matching the FX Rack input. Samples and settings are not modified. */
   samples: Float32Array;
@@ -68,6 +72,8 @@ export interface RackWavInput {
   params?: Partial<DspParams>;
   chain?: readonly FxRackItem[];
   spatial?: SpatialParams;
+  /** Optional azimuth motion over the rendered dry duration. */
+  spatialMotion?: SpatialMotion;
   /** Preserve the Spatial workspace's implicit stage when it is not already in the chain. */
   forceSpatial?: boolean;
 }
@@ -357,13 +363,13 @@ export async function renderRackWav(input: RackWavInput, options?: RackWavOption
       tail.connect(del); del.connect(dfb); dfb.connect(del); del.connect(dw); dw.connect(sm);
       tail = sm;
     } else if (item.id === 'spatial3d' && spatial.enabled) {
-      tail = appendOfflineSpatialStage(offlineCtx, tail, spatial);
+      tail = appendOfflineSpatialStage(offlineCtx, tail, spatial, input.spatialMotion, srcData.length / speed / sr);
     }
   }
 
   const spatialInChain = chain.some((m) => m.id === 'spatial3d' && !m.bypassed);
   if (!spatialInChain && forceSpatial && spatial.enabled) {
-    tail = appendOfflineSpatialStage(offlineCtx, tail, spatial);
+    tail = appendOfflineSpatialStage(offlineCtx, tail, spatial, input.spatialMotion, srcData.length / speed / sr);
   }
 
   const outGain = offlineCtx.createGain();
@@ -440,9 +446,14 @@ export async function renderRackWav(input: RackWavInput, options?: RackWavOption
 function appendOfflineSpatialStage(
   offlineCtx: OfflineAudioContext,
   input: AudioNode,
-  spatial: SpatialParams
+  spatial: SpatialParams,
+  motion: SpatialMotion | undefined,
+  seconds: number
 ): AudioNode {
-  const phys = computeBinauralPhysics(spatial);
+  const azimuthAt = (t: number) => motion?.sweep
+    ? motion.sweep[0] + (motion.sweep[1] - motion.sweep[0]) * (t / seconds)
+    : spatial.azimuthDeg + (motion?.orbitHz ?? 0) * 360 * t;
+  const phys = computeBinauralPhysics(motion ? { ...spatial, azimuthDeg: azimuthAt(0) } : spatial);
   const dirLp = offlineCtx.createBiquadFilter();
   dirLp.type = 'lowpass';
   dirLp.frequency.value = phys.directivityCutoffHz;
@@ -473,6 +484,27 @@ function appendOfflineSpatialStage(
   gl.gain.value = phys.gainL * phys.directivityGain;
   const gr = offlineCtx.createGain();
   gr.gain.value = phys.gainR * phys.directivityGain;
+
+  if (motion && Number.isFinite(seconds) && seconds > 0) {
+    // Sample at 50 Hz and ramp the actual per-ear filters, gains and delays instead of just stereo panning.
+    const steps = Math.min(6000, Math.max(1, Math.ceil(seconds * 50)));
+    const automate = (at: ReturnType<typeof computeBinauralPhysics>, time: number, initial: boolean) => {
+      const entries: [AudioParam, number][] = [
+        [dirLp.frequency, at.directivityCutoffHz], [dl.delayTime, at.delaySecL], [dr.delayTime, at.delaySecR],
+        [fl.frequency, at.shadowHzL], [fr.frequency, at.shadowHzR],
+        [gl.gain, at.gainL * at.directivityGain], [gr.gain, at.gainR * at.directivityGain],
+      ];
+      for (const [param, value] of entries) {
+        if (initial) param.setValueAtTime(value, 0);
+        else param.linearRampToValueAtTime(value, time);
+      }
+    };
+    automate(phys, 0, true);
+    for (let step = 1; step <= steps; step++) {
+      const time = seconds * step / steps;
+      automate(computeBinauralPhysics({ ...spatial, azimuthDeg: azimuthAt(time) }), time, false);
+    }
+  }
 
   const merger = offlineCtx.createChannelMerger(2);
   pinna.connect(dl);

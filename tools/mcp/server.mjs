@@ -175,7 +175,7 @@ async function main() {
   }
 
   server.registerTool('edit_audio', {
-    description: 'Trim and apply FX to a local WAV in one call. No style or chain = dry trim. Styles: clear, warm, telephone (radio grit), or a rack preset ID. For custom tuning, pass module IDs in chain and exact FXAGY knob values. Returns a new local WAV path.',
+    description: 'Trim and apply FX to a local WAV in one call. No style or chain = dry trim. Styles: clear, warm, telephone (radio grit), or a rack preset ID. For custom tuning, pass module IDs in chain and exact FXAGY knob values. Use spatial for binaural position, sweep or orbit. Returns a new local WAV path.',
     inputSchema: z.strictObject({
       file: basename,
       start: z.number().finite().min(0).max(120).optional().describe('Start seconds; default 0'),
@@ -185,6 +185,14 @@ async function main() {
       chain: z.array(moduleName).max(10).optional().describe('Ordered module IDs, e.g. filter, eq, dynamics'),
       knobs: z.record(z.string().regex(/^[a-z][A-Za-z0-9]{0,31}$/), z.union([z.number().finite(), z.boolean()])).optional().describe('Overrides like highpassHz, bassDb, or compPercent'),
       tail: z.boolean().optional().describe('Keep delay/reverb tail; default false'),
+      spatial: z.strictObject({
+        az: z.number().min(-180).max(180).optional().describe('Azimuth degrees: negative left, positive right'),
+        el: z.number().min(-85).max(85).optional(),
+        distance: z.number().min(0.25).max(10).optional().describe('Distance in meters'),
+        room: z.number().min(0).max(100).optional().describe('Room reflection percent'),
+        sweep: z.tuple([z.number().min(-180).max(180), z.number().min(-180).max(180)]).optional().describe('Start/end degrees over the edited audio'),
+        orbit: z.number().min(-1.5).max(1.5).optional().describe('Signed revolutions per second; alternative to sweep'),
+      }).optional(),
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
   }, async ({ file, ...request }) => {

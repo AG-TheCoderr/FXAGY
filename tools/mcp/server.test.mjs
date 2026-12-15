@@ -216,6 +216,29 @@ test('compact mode uses one tool for clean trims, silence trim, and custom effec
     assert(auto.result.sourceRange[1] > 4 && auto.result.sourceRange[1] < 4.2);
     assert(auto.result.seconds > 3 && auto.result.seconds < 3.3);
     assert.deepEqual(await readFile(join(input, 'voice.wav')), source);
+    assert((await call({ spatial: { az: 10, sweep: [-70, 70] } })).isError);
+    assert((await call({ spatial: { sweep: [-70, 70], orbit: .5 } })).isError);
+    const tone = wav(3);
+    await writeFile(join(input, 'tone.wav'), tone);
+    const ratio = (bytes, from, to) => {
+      const total = [0, 0];
+      for (let frame = Math.floor(from * 48000); frame < Math.floor(to * 48000); frame++) {
+        for (let ch = 0; ch < 2; ch++) total[ch] += bytes.readFloatLE(44 + frame * 8 + ch * 4) ** 2;
+      }
+      return 10 * Math.log10(total[0] / total[1]);
+    };
+    const parked = await render({ file: 'tone.wav', end: 2, spatial: { az: -70, distance: 1.5, room: 0 } });
+    const moving = await render({ file: 'tone.wav', end: 2, spatial: { sweep: [-70, 70], distance: 1.5, room: 0 } });
+    const orbit = await render({ file: 'tone.wav', end: 2, spatial: { az: 0, orbit: 1, distance: 1.5, room: 0 } });
+    assert.equal(moving.bytes.readUInt16LE(22), 2);
+    assert.equal(moving.result.seconds, 2);
+    assert(ratio(parked.bytes, 0.3, 0.5) > 3 && ratio(parked.bytes, 1.5, 1.7) > 3);
+    const sweepDb = [ratio(moving.bytes, .15, .35), ratio(moving.bytes, 1.65, 1.85)];
+    assert(sweepDb[0] > 3 && sweepDb[1] < -3, 'The same stereo WAV must move from the left ear to the right');
+    const orbitDb = [ratio(orbit.bytes, .18, .32), ratio(orbit.bytes, .68, .82)];
+    assert(orbitDb[0] < -3 && orbitDb[1] > 3, 'A positive orbit must pass the right ear then the left');
+    assert.deepEqual(await readFile(join(input, 'tone.wav')), tone);
+    console.log({ sweepDb, orbitDb });
     console.log('Compact edit response: ' + JSON.stringify(auto.result).length + ' JSON characters');
   } finally {
     await client?.close();

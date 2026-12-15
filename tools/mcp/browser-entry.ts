@@ -1,4 +1,4 @@
-import { renderPresetWav, renderRackWav } from '../../src/dsp/renderRackWav';
+import { renderPresetWav, renderRackWav, type SpatialMotion } from '../../src/dsp/renderRackWav';
 import { DEFAULT_DSP_PARAMS, FX_MODULE_CATALOG, VOICE_PRESETS, type DspParams, type FxModuleType } from '../../src/dsp/fxChain';
 import { encodeChannelsToWavBytes } from '../../src/dsp/analysis';
 import { DEFAULT_SPATIAL_PARAMS } from '../../src/dsp/spatialMath';
@@ -100,13 +100,15 @@ interface EditRequest {
   chain?: string[];
   knobs?: Record<string, number | boolean>;
   tail?: boolean;
+  spatial?: { az?: number; el?: number; distance?: number; room?: number; sweep?: [number, number]; orbit?: number };
 }
 
 function getRack(request: EditRequest) {
   const style = request.style;
   const preset = style && style !== 'dry' && (Object.hasOwn(styles, style) ? styles[style] : VOICE_PRESETS.find(p => p.id === style));
   if (style && style !== 'dry' && !preset) throw new Error('Unknown style. Try clear, warm, telephone (gritty radio), or a preset ID.');
-  const ids = request.chain ?? (preset ? preset.chain : []);
+  const ids = [...(request.chain ?? (preset ? preset.chain : []))];
+  if (request.spatial && !ids.includes('spatial3d')) ids.push('spatial3d');
   if (new Set(ids).size !== ids.length || ids.some(id => !Object.hasOwn(FX_MODULE_CATALOG, id))) {
     throw new Error('Use unique FX Rack module IDs in chain.');
   }
@@ -151,6 +153,12 @@ function trimQuietEdges(decoded: AudioBuffer, start: number, end: number) {
 
 export async function editAudio(request: EditRequest) {
   const { chain, params } = getRack(request);
+  const position = request.spatial;
+  if (position?.sweep && position.orbit !== undefined) throw new Error('Choose either a sweep or an orbit.');
+  if (position?.sweep && position.az !== undefined) throw new Error('A sweep already sets the starting and ending angles.');
+  const spatialMotion: SpatialMotion | undefined = position?.sweep
+    ? { sweep: position.sweep }
+    : position?.orbit ? { orbitHz: position.orbit } : undefined;
   const decoded = await decodeWav(request.wavBase64, !chain.length);
   const sr = decoded.sampleRate;
   let start = Math.round((request.start ?? 0) * sr);
@@ -178,7 +186,14 @@ export async function editAudio(request: EditRequest) {
   const samples = Float32Array.from(left, (value, i) => 0.5 * (value + right[i]));
   const rendered = await renderRackWav({
     samples, sampleRate: sr, params, chain: chain.map(id => ({ id, bypassed: false })),
-    spatial: { ...DEFAULT_SPATIAL_PARAMS, enabled: chain.includes('spatial3d') },
+    spatial: {
+      ...DEFAULT_SPATIAL_PARAMS, enabled: chain.includes('spatial3d'),
+      azimuthDeg: position?.az ?? DEFAULT_SPATIAL_PARAMS.azimuthDeg,
+      elevationDeg: position?.el ?? DEFAULT_SPATIAL_PARAMS.elevationDeg,
+      distanceM: position?.distance ?? DEFAULT_SPATIAL_PARAMS.distanceM,
+      roomReflectPct: position?.room ?? DEFAULT_SPATIAL_PARAMS.roomReflectPct,
+    },
+    spatialMotion,
   }, { bitDepth: 32, sampleRate: 48000, channels: 2, limiter: true, includeTail: request.tail ?? false });
   return { wavBase64: await toBase64(rendered.blob), seconds: rendered.durationSec, range };
 }
