@@ -1,11 +1,18 @@
 ---
 name: fxagy-sound-design
-description: Create original game and UI sound effects from a brief, edit WAV files, build custom patches, spatialize and verify audio using local FXAGY MCP. Use for FXAGY sound design and studio work.
+description: Create original game and UI sound effects from a brief, edit WAV files, build custom patches, spatialize and verify audio using local FXAGY MCP. Use for FXAGY sound design, explaining sliders, choosing knob values, and troubleshooting effects such as pitch, jitter and saturation.
 ---
 
 # FXAGY sound design
 
-Check that FXAGY MCP is connected. This skill supplies instructions only. See [server setup](../../../tools/mcp/README.md) if tools are missing.
+For questions about controls, explain the audible effect, direction, units and dependencies without changing the session. For edits and renders, check the MCP connection. This skill supplies instructions only. See [server setup](https://github.com/AG-TheCoderr/FXAGY/blob/main/tools/mcp/README.md) in `tools/mcp/README.md` if tools are missing.
+
+## Find the right slider
+
+Read only the relevant section. Start with the requested sound, then choose the smallest adjustment that addresses it. If a slider seems inactive, check bypass, mix, modulation depth and routing.
+
+- [FX Rack](references/rack-sliders.md) maps audible goals and slider labels to `edit_audio` modules, knob keys, ranges and defaults. For example, Jitter varies pitch randomly, Vibrato varies pitch periodically, and Tremolo varies volume.
+- [Studio](references/studio-sliders.md) covers Spatial 3D, Mixer, Splicer and Lab. [Modular](references/modular-sliders.md) covers synth nodes and their inputs. Confirm the selected control and live limits before setting a value.
 
 ## Choose the route
 

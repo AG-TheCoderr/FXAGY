@@ -137,6 +137,8 @@ Start a new client session, look for `create_sfx` and `edit_audio` under **fxagy
 
 In Codex, open this checkout and invoke [`$fxagy-sound-design`](.agents/skills/fxagy-sound-design/SKILL.md) to guide the agent through sound design and revision. The skill is optional. The MCP connection gives the agent access to the tools.
 
+Try asking **“What’s the difference between Jitter and Vibrato, and which one should I use for an uneven pitch wobble?”** The skill can explain controls without rendering audio. Browse the [FX Rack sliders](.agents/skills/fxagy-sound-design/references/rack-sliders.md), [studio controls](.agents/skills/fxagy-sound-design/references/studio-sliders.md) or [Modular nodes](.agents/skills/fxagy-sound-design/references/modular-sliders.md).
+
 ## Full studio controls
 
 For a custom patch, a surgical edit or a take that misses the brief, give the agent access to the editor. From the repo root, build the studio once and rebuild after UI changes.
@@ -182,6 +184,7 @@ Run from the repo root after installing both sets of dependencies and Chromium.
 ```bash
 npm run lint
 node --import tsx src/dsp/dsp.test.ts
+node --import tsx tests/skill-sliders.test.ts
 npm --prefix tools/mcp test
 VITE_BASE_PATH=/FXAGY/ npm run build
 FXAGY_TEST_STUDIO=1 npm --prefix tools/mcp test
