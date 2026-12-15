@@ -105,3 +105,7 @@ Add `spatial` to **edit_audio** to use the existing FXAGY binaural stage without
 - **Orbit:** `{"az":0,"orbit":0.5}` starts in front and goes around once every two seconds. A negative rate reverses direction. Do not combine orbit with sweep.
 
 The stage goes at the end of the rack unless you explicitly place `spatial3d` in the chain. Motion uses the spatial engine's per-ear delays, cutoffs, and gains. Audio remains local and the result is a stereo WAV; use headphones to hear the binaural cues. Advanced live controls such as head angle are still available through the full studio bridge.
+
+## Agent sound-design skill
+
+The repository includes [`fxagy-sound-design`](../../.agents/skills/fxagy-sound-design/SKILL.md), a workflow for using all six tools economically, layering original effects, auditioning takes, and checking finished WAVs. In Codex, open this checkout and invoke `$fxagy-sound-design` with FXAGY MCP configured. The skill does not install or connect MCP by itself.
