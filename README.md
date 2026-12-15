@@ -137,6 +137,10 @@ Start a new client session, look for `create_sfx` and `edit_audio` under **fxagy
 
 In Codex, open this checkout and invoke [`$fxagy-sound-design`](.agents/skills/fxagy-sound-design/SKILL.md) to guide the agent through sound design and revision. The skill is optional. The MCP connection gives the agent access to the tools.
 
+Try a scene brief. **“An old stone door unlocks in a quiet puzzle game. I should know I can push it now. The door hasn’t moved. No victory tune.”**
+
+The [artist guide](.agents/skills/fxagy-sound-design/references/art-direction.md) shows two ways to tell that story in 340 ms. One uses the knock of a latch. The other uses a sudden gap as a seal lets go. Both include runnable `create_sfx` requests.
+
 Try asking **“What’s the difference between Jitter and Vibrato, and which one should I use for an uneven pitch wobble?”** The skill can explain controls without rendering audio. Browse the [FX Rack sliders](.agents/skills/fxagy-sound-design/references/rack-sliders.md), [studio controls](.agents/skills/fxagy-sound-design/references/studio-sliders.md) or [Modular nodes](.agents/skills/fxagy-sound-design/references/modular-sliders.md).
 
 ## Full studio controls
